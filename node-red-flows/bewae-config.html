@@ -540,7 +540,7 @@
               <option value="bmepress">BME280 Pressure</option>
               <option value="soiltemp">Soil Temperature</option>
               <option value="analog">Analog</option>
-              <option value="vanalog">V Analog</option>
+              <option value="vanalog">V Analog (legacy MUX board only)</option>
             </select>
             <span class="hint">How the sensor is read (hardware interface)</span>
           </div>
@@ -660,7 +660,7 @@ var sensorCfg = {
       { value: 'bmepress', label: 'BME Press' },
       { value: 'soiltemp', label: 'Soil Temp' },
       { value: 'analog', label: 'Analog' },
-      { value: 'vanalog', label: 'V Analog' }
+      { value: 'vanalog', label: 'V Analog (legacy)' }
     ]},
     { key: 'sf', type: 'string', editable: true, widget: 'click-text' },
     { key: 'sp', type: 'number', editable: true, widget: 'click-number' },
@@ -1257,6 +1257,9 @@ function renderOverrides() {
       durInput.type = 'number';
       durInput.className = 'override-duration';
       durInput.min = '1';
+      // must match max_total_water_time_sec in the firmware config.h — the ESP clamps
+      // anything above this anyway, so don't let the form promise more than it delivers
+      durInput.max = '300';
       durInput.value = group.pw || 10;
       row.appendChild(durInput);
 
@@ -1286,8 +1289,14 @@ function renderOverrides() {
 function queueOverride(groupKey, duration) {
   var d = curDev();
   if (!d) return toast('Select a device', true);
+  var secs = parseInt(duration, 10);
+  if (!secs || secs < 1) secs = 10;
+  if (secs > 300) {                       // firmware clamps at max_total_water_time_sec
+    secs = 300;
+    toast('Duration capped at 300s', true);
+  }
   if (!configData[d].overrideConfig) configData[d].overrideConfig = {};
-  configData[d].overrideConfig[groupKey] = { active: 1, duration: parseInt(duration) || 10 };
+  configData[d].overrideConfig[groupKey] = { active: 1, duration: secs };
   var name = (configData[d].plantConfig[groupKey] || {}).pn || groupKey;
   saveConfig().then(function() {
     toast('Override queued for ' + name);
