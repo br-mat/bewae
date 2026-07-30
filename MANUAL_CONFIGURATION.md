@@ -103,7 +103,7 @@ Defines sensor measurement points. Each key is a numeric sensor index.
   "1": { "sn": "bme280",    "sf": "humidity",    "sm": "bmehum",   "sp": 0,  "hl": 0, "ll": 0, "ss": 1 },
   "2": { "sn": "bme280",    "sf": "pressure",    "sm": "bmepress", "sp": 0,  "hl": 0, "ll": 0, "ss": 1 },
   "3": { "sn": "SoilTemp",  "sf": "soiltemp",    "sm": "soiltemp", "sp": 0,  "hl": 0, "ll": 0, "ss": 1 },
-  "4": { "sn": "Soil",      "sf": "moisture",    "sm": "vanalog",  "sp": 15, "hl": 600, "ll": 250, "ss": 1 }
+  "4": { "sn": "Soil",      "sf": "moisture",    "sm": "analog",   "sp": 34, "hl": 600, "ll": 250, "ss": 1 }
 }
 ```
 
@@ -112,12 +112,18 @@ Defines sensor measurement points. Each key is a numeric sensor index.
 | `sn` | string | Sensor name |
 | `sf` | string | InfluxDB field name — what gets stored |
 | `sm` | string | Sensor mode — how the firmware reads the hardware (see table below) |
-| `sp` | int | Pin number (GPIO pin for `analog`, MUX channel for `vanalog`) |
-| `hl` | int | Raw value mapped to 100% (for percentage output) |
-| `ll` | int | Raw value mapped to 0% (for percentage output) |
+| `sp` | int | GPIO pin number to read (`analog` mode) |
+| `hl` | int | Raw value mapped to **0%** — the dry end for capacitive soil sensors |
+| `ll` | int | Raw value mapped to **100%** — the wet end for capacitive soil sensors |
 | `ss` | bool | Sensor active — 0 disables this measurement point |
 
 When both `hl` and `ll` are non-zero, the output is a percentage between 0–100.
+Capacitive soil sensors read *higher* raw values when dry, which is why `hl`
+(dry) maps to 0% and `ll` (wet) maps to 100%.
+
+`ll` must be smaller than `hl`. An inverted pair is rejected and the reading is
+dropped — `constrain()` would otherwise pin every measurement to `ll` and the
+sensor would look alive but frozen.
 
 ### Sensor modes
 
@@ -128,7 +134,7 @@ When both `hl` and `ll` are non-zero, the output is a percentage between 0–100
 | `bmepress` | BME280 pressure |
 | `soiltemp` | DS18B20 soil temperature (1-Wire) |
 | `analog` | Direct GPIO analog pin read (`sp` = GPIO number) |
-| `vanalog` | MUX channel via shift register (`sp` = channel number) |
+| `vanalog` | **Legacy.** MUX channel read, only implemented on the old `Helper_config1_Board1v3838` board. Board 5 has no MUX — pin expansion is done with the shift register and the sensor slots are fixed, so use `analog`. On a board without a MUX the firmware logs an error and drops the reading rather than publishing a fake 0. |
 
 ---
 
