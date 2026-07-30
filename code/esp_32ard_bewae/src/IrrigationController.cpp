@@ -106,8 +106,11 @@ int IrrigationController::readyToWater() {
 
   // Check each driver pin is valid and past cooldown
   for (const auto& pinValue : this->driver_pins) {
-    if (pinValue > static_cast<int>(max_groups)) {
-      LogFire.log("group \"" + String(this->name) + "\": pin " + String(pinValue) + " exceeds max_groups, aborting", 3);
+    // controller_pins[] holds max_groups entries (0..max_groups-1) — anything outside
+    // that range would index out of bounds, so reject the group instead.
+    // driver_pins is unsigned, so a negative config value shows up as a huge number here.
+    if (pinValue >= static_cast<unsigned int>(max_groups)) {
+      LogFire.log("group \"" + String(this->name) + "\": pin " + String(pinValue) + " out of range 0.." + String(max_groups - 1) + ", aborting", 3);
       return 0;
     }
     if (millis() - controller_pins[pinValue].getLastActivation() < DRIVER_COOLDOWN) {
@@ -215,6 +218,11 @@ bool IrrigationController::verifyScheduleConfig(const JsonPair& groupPair) {
         LogFire.log("verify: group[" + String(gkey) + "] 'pp' non-int element", 2);
         return false;
       }
+      int pinNr = pin.as<int>();
+      if (pinNr < 0 || pinNr >= static_cast<int>(max_groups)) {
+        LogFire.log("verify: group[" + String(gkey) + "] 'pp' pin " + String(pinNr) + " out of range 0.." + String(max_groups - 1), 2);
+        return false;
+      }
     }
   }
 
@@ -279,8 +287,18 @@ void IrrigationController::reset() {
   water_time = 0;
   weather_multiplier = 1.0f;
   override_mode = false;
+  watered_seconds = 0;
+  due_this_cycle = false;
+  state_logged = false;
   driver_pins.clear(); // Clear the elements of driver_pins vector
 }
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+int IrrigationController::getWateredSeconds() const { return watered_seconds; }
+
+bool IrrigationController::wasDueThisCycle() const { return due_this_cycle; }
+
+const char* IrrigationController::getName() const { return name; }
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 void IrrigationController::activate(int time_s) {
@@ -305,7 +323,8 @@ void IrrigationController::activate(int time_s) {
   // perform actual function
   unsigned long value = 0;  // Initialize the value to 0
   for (int pin : this->driver_pins) {
-      value |= (1 << pin);  // Set the bit at the pin number to 1 using bitwise OR
+      if (pin < 0 || pin >= (int)max_groups) continue;   // never shift out of range
+      value |= (1UL << pin);  // Set the bit at the pin number to 1 using bitwise OR
   }
 
   LogFire.log("activate: group \"" + String(this->name) + "\" shiftout=0b" + String(value, BIN) + " time=" + String(time_ms) + "ms", 0);
@@ -357,13 +376,23 @@ int IrrigationController::watering_task_handler(const struct tm& localTime) {
   // Manual override: combination with scheduled is handled at detection time (checkOverrides),
   // not here. watering already holds the correct combined or override-only duration.
   if (this->override_mode) {
-    LogFire.log("group \"" + String(this->name) + "\": override=" + String(this->watering) + "s", 1);
+    this->due_this_cycle = true;   // manual run: always worth reporting
+    // watering_task_handler() runs once per iteration of the watering loop, so this
+    // would otherwise repeat identically on every cooldown retry (5x for one 9s run
+    // after a reboot) — and each repeat is a real HTTP round trip to LogFire.
+    if (!this->state_logged) {
+      LogFire.log("group \"" + String(this->name) + "\": override=" + String(this->watering) + "s", 1);
+      this->state_logged = true;
+    }
   } else {
     //lastDay = 0; lastHour = 0; // TESTING/DEBUGING
     // check if group is set for this hour
-    bool correcthour = (this->timetable & (1 << hour)) != 0;
+    bool correcthour = (hour < 24) && ((this->timetable & (1UL << hour)) != 0);
     if(!correcthour){
-      LogFire.log("group \"" + String(this->name) + "\": skip (not scheduled h=" + String(hour) + ")", 0);
+      if (!this->state_logged) {   // once per cycle, not once per watering-loop retry
+        LogFire.log("group \"" + String(this->name) + "\": skip (not scheduled h=" + String(hour) + ")", 0);
+        this->state_logged = true;
+      }
       return 0;
     }
 
@@ -372,9 +401,14 @@ int IrrigationController::watering_task_handler(const struct tm& localTime) {
     if(timechange){
       this->lastDay = day;
       this->lastHour = hour;
+      // Scheduled for this hour and not yet run: report the outcome even if the
+      // weather multiplier suppresses it to 0, otherwise "it rained" is
+      // indistinguishable from "the device was offline" in the data.
+      this->due_this_cycle = true;
 
-      this->watering = (int)(this->water_time * this->weather_multiplier);
-      if (this->watering < 0) this->watering = 0;
+      // pw comes from the web config and wm from the Pi — clamp the product so neither
+      // a mis-typed duration nor a bad multiplier can start a marathon watering run
+      this->watering = clampDuty((int)(this->water_time * this->weather_multiplier));
       LogFire.log("group \"" + String(this->name) + "\": wm=" + String(this->weather_multiplier, 2) + " base=" + String(this->water_time) + "s -> " + String(this->watering) + "s", 1);
     }
   }
@@ -383,6 +417,13 @@ int IrrigationController::watering_task_handler(const struct tm& localTime) {
   int active_time = readyToWater();
 
   if (active_time == 0) {
+    // Say why. Without this the "already watered this hour" case is completely
+    // silent, and the log cannot answer "did this group water or not?".
+    if (this->watering == 0 && !this->state_logged) {
+      LogFire.log("group \"" + String(this->name) + "\": nothing due (last run h="
+                  + String(this->lastHour) + " d=" + String(this->lastDay) + ")", 0);
+      this->state_logged = true;
+    }
     return 0;
   }
 
@@ -412,6 +453,7 @@ int IrrigationController::watering_task_handler(const struct tm& localTime) {
 
     // Activate watering process
     activate(active_time);
+    this->watered_seconds += active_time;  // accumulate across pulses, reported after the loop
 
     // Save runtime state when group finishes. plantConfig fields haven't changed so
     // saveScheduleConfig() would just read+checksum+skip — call saveDuty() directly.
@@ -451,7 +493,7 @@ void IrrigationController::loadDuty(const char* objkey) {
     // scheduled-hour logic in watering_task_handler knows which hours already ran.
     if (groupData.containsKey("ovr") && groupData["ovr"].as<int>() == 1) {
       this->override_mode = true;
-      this->watering = groupData.containsKey("dty") ? groupData["dty"].as<int>() : 0;
+      this->watering = clampDuty(groupData.containsKey("dty") ? groupData["dty"].as<int>() : 0);
       JsonArray upArr = groupData.containsKey("up") ? groupData["up"].as<JsonArray>() : JsonArray();
       this->lastHour = upArr.size() > 0 ? upArr[0].as<byte>() : 0;
       this->lastDay = upArr.size() > 1 ? upArr[1].as<byte>() : 0;
@@ -459,11 +501,25 @@ void IrrigationController::loadDuty(const char* objkey) {
     }
 
     // Check for "dty" and "up" keys and set default values if not present
-    this->watering = groupData.containsKey("dty") ? groupData["dty"].as<int16_t>() : 0;
-    JsonArray timestampArr = groupData.containsKey("up") ? groupData["up"].as<JsonArray>() : jsonDoc.createNestedArray("up");
-    this->lastHour = timestampArr.size() > 0 ? timestampArr[0] : 0;
-    this->lastDay = timestampArr.size() > 1 ? timestampArr[1] : 0;
+    this->watering = clampDuty(groupData.containsKey("dty") ? groupData["dty"].as<int>() : 0);
+    // Note: read-only access — do not create the array here, the doc is a local buffer.
+    JsonArray timestampArr = groupData.containsKey("up") ? groupData["up"].as<JsonArray>() : JsonArray();
+    this->lastHour = timestampArr.size() > 0 ? timestampArr[0].as<byte>() : 0;
+    this->lastDay = timestampArr.size() > 1 ? timestampArr[1].as<byte>() : 0;
 
+}
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// Last line of defence against a corrupted or absurd running.Json duty value:
+// activate() caps a single pulse, this caps the total a group may still owe.
+int IrrigationController::clampDuty(int seconds) {
+  if (seconds <= 0) return 0;
+  if (seconds > max_total_water_time_sec) {
+    LogFire.log("group \"" + String(this->name) + "\": duty " + String(seconds)
+                + "s exceeds max " + String(max_total_water_time_sec) + "s, clamped", 2);
+    return max_total_water_time_sec;
+  }
+  return seconds;
 }
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 

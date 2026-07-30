@@ -75,6 +75,9 @@ class IrrigationController {
     byte lastHour; //[pu][0] runntimevariable
     int watering; //[dty] runntimevariable
     bool override_mode; // manual override active — bypasses timetable, uses dty directly
+    int watered_seconds; // seconds actually delivered during this wake cycle (for reporting)
+    bool due_this_cycle; // group was scheduled (or overridden) this cycle — report even a 0
+    bool state_logged;   // this group's unchanging status line was already logged this cycle
 
     // Helper config member
     //HelperBase* helper;
@@ -82,6 +85,9 @@ class IrrigationController {
     // PRIVATE METHODS:
     // Member function to activate watering using PWM
     void activatePWM(int time_s);
+
+    // Clamp a duty value read from running.Json to a sane total (0..max_total_water_time_sec)
+    int clampDuty(int seconds);
 
   public:
     // Member function to activate watering
@@ -114,6 +120,13 @@ class IrrigationController {
 
     // Resets all member variables to their default values
     void reset();
+
+    // Reporting: how much water this group actually got this wake cycle, and whether
+    // it was due at all. Read by the caller AFTER the watering loop has finished, so
+    // publishing can never delay an open valve.
+    int getWateredSeconds() const;
+    bool wasDueThisCycle() const;
+    const char* getName() const;
 
     // function to init running file & update
     void loadDuty(const char* objkey);
