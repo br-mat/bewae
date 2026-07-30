@@ -21,6 +21,12 @@
 #define RUNNING_FILE_PATH "/running.Json"
 #endif
 
+// marker holding the last synced server _ts — deliberately on SPIFFS so that
+// uploading a new filesystem image invalidates it together with the configs
+#ifndef CFG_TS_PATH
+#define CFG_TS_PATH "/cfg_ts.txt"
+#endif
+
 #ifndef WEB_PREFIX
 #define WEB_PREFIX "/bewae/get-config"
 #endif
@@ -112,6 +118,12 @@
 #define max_active_time_sec 50 //max time active of each solenoid ==> SECOND
 #endif
 
+// hard ceiling for the TOTAL water a single group may still owe (scheduled + manual override).
+// max_active_time_sec caps one pulse, this caps how many pulses a group can chain. ==> SECOND
+#ifndef max_total_water_time_sec
+#define max_total_water_time_sec 300
+#endif
+
 #ifndef measure_intervall
 #define measure_intervall 600000UL //~10 min, measurement intervall ==> MILLISECOND
 #endif
@@ -127,6 +139,35 @@
 // number of possible solenoids (v-pins)
 #ifndef max_groups
 #define max_groups 32
+#endif
+
+// Longest a single LogFire POST may block the main loop. The library default is
+// 1000 ms, and an endpoint that never answers therefore costs a full second per
+// log line (~34 s of a 46 s wake, measured 2026-07-29). Logging must never
+// dominate a wake cycle: a dropped log line is cheap, a stalled irrigation loop
+// is not. The real fix is server side — see the LogFire repo issue about the
+// missing http-response node on /log. ==> MILLISECOND
+#ifndef LOGFIRE_TIMEOUT_MS
+#define LOGFIRE_TIMEOUT_MS 250
+#endif
+
+// Time the WiFi driver needs to settle between mode changes. The radio is powered
+// down every cycle (disableWiFi -> WIFI_OFF), and coming back up needs real
+// milliseconds — too short and begin() fails with "config failed" /
+// esp_wifi_get_mac 12289 and the stack stays dead until reboot. ==> MILLISECOND
+#ifndef WIFI_MODE_SETTLE_MS
+#define WIFI_MODE_SETTLE_MS 100
+#endif
+
+// Longer settle used when the driver refused to enter STA mode at all
+#ifndef WIFI_RESET_SETTLE_MS
+#define WIFI_RESET_SETTLE_MS 500
+#endif
+
+// Simulated clock (bench builds only): how much wall time one simulated hour takes.
+// Active when SIM_CLOCK or OFFLINE_TEST is defined; never in a production build.
+#ifndef SIM_HOUR_MS
+#define SIM_HOUR_MS 10000UL
 #endif
 
 // time factors

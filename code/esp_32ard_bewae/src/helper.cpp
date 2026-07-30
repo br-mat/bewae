@@ -10,7 +10,6 @@
 //Standard
 #include <Arduino.h>
 #include <Wire.h>
-#include <Preferences.h>
 //external
 #include <Adafruit_Sensor.h>
 #include <Adafruit_BME280.h>
@@ -109,10 +108,11 @@ bool HelperBase::setTime(struct tm timeinfo)
 // new implementation using tm struct
 bool HelperBase::readTime(struct tm* timeinfo)
 {
-#ifdef OFFLINE_TEST
-  // Time simulation: 10 real seconds = 1 simulated hour. Cycles through full days.
-  // Scheduled hours in plantConfig timetable 8399362: 1, 9, 11, 13, 23
-  unsigned long elapsed_hours = millis() / 10000UL;
+#if defined(SIM_CLOCK) || defined(OFFLINE_TEST)
+  // Time simulation: SIM_HOUR_MS of wall time = 1 simulated hour. Cycles through full days.
+  // Used by the offline bench (no network) and the wifibench (real Pi, fast clock),
+  // so neither needs a DS3231. Scheduled hours in plantConfig timetable 8399362: 1, 9, 11, 13, 23
+  unsigned long elapsed_hours = millis() / SIM_HOUR_MS;
   memset(timeinfo, 0, sizeof(struct tm));
   timeinfo->tm_hour = elapsed_hours % 24;
   timeinfo->tm_min  = 0;
@@ -269,13 +269,32 @@ String HelperBase::timestampNTP(){
 // Attempts to enable the WiFi and connect to a specified network.
 // Returns true if the connection was successful, false if not.
 bool HelperBase::connectWifi(){
+  static uint8_t consecutive_failures = 0;
+
   if (WiFi.status() == WL_CONNECTED) {
     LogFire.log("Wifi already connected!", 0);
+    consecutive_failures = 0;
     return true;
   }
+
+  // Bring the radio back up from WIFI_OFF properly. disableWiFi() powers it down
+  // at the end of every cycle, and re-initialising needs real milliseconds. The
+  // previous delayMicroseconds(100) lost that race often enough that begin()
+  // reported "config failed" / esp_wifi_get_mac 12289 — after which the driver
+  // stayed uninitialised and every later cycle failed too, with no recovery short
+  // of a power cycle. Seen live: the device went silent from one wake onward.
+  WiFi.persistent(false);          // don't rewrite credentials to flash each time
   WiFi.disconnect(true);
-  delayMicroseconds(100);
-  WiFi.mode(WIFI_STA);
+  delay(WIFI_MODE_SETTLE_MS);
+  WiFi.mode(WIFI_OFF);
+  delay(WIFI_MODE_SETTLE_MS);
+  if (!WiFi.mode(WIFI_STA)) {
+    LogFire.log("connectWifi: STA mode refused, forcing a full radio reset", 2);
+    WiFi.mode(WIFI_OFF);
+    delay(WIFI_RESET_SETTLE_MS);
+    WiFi.mode(WIFI_STA);
+  }
+  delay(WIFI_MODE_SETTLE_MS);
 
   LogFire.log("Connecting:", 1);
   WiFi.begin(ssid, wifi_password);
@@ -285,11 +304,19 @@ bool HelperBase::connectWifi(){
     delay(250);
     tries++;
     if(tries > 30){
-      LogFire.log("connectWifi: failed after " + String(tries) + " attempts", 3);
+      consecutive_failures++;
+      LogFire.log("connectWifi: failed after " + String(tries) + " attempts ("
+                  + String(consecutive_failures) + " cycle(s) in a row)", 3);
+      // Leave the radio powered down: an AP that answered "association refused,
+      // comeback time" must not be hammered again immediately, and the next call
+      // then starts from a clean OFF -> STA transition instead of a half state.
+      WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
       return false;
     }
   }
 
+  consecutive_failures = 0;
   LogFire.log("WiFi connected: IP: " + WiFi.localIP().toString() + " RSSI: " + String(WiFi.RSSI()) + " dBm", 1);
   return true;
 }
@@ -682,6 +709,14 @@ bool HelperBase::updateConfig(const char* fileType){
       LogFire.log("updateConfig: failed to fetch " + String(fileType) + " from server", 2);
       return false;
     }
+    // The server answers with "{}" when deviceName/fileType is unknown (e.g. DEVICE_NAME
+    // does not match "dn" on the Pi). Writing that would erase the local fallback config,
+    // so treat an empty object as a failed fetch and keep what is on SPIFFS.
+    if(!newdoc.is<JsonObject>() || newdoc.as<JsonObject>().size() == 0){
+      LogFire.log("updateConfig: server returned empty config for " + String(fileType)
+                  + " (check deviceName \"" + String(DEVICE_NAME) + "\"), keeping local file", 3);
+      return false;
+    }
     // Write the updated JSON data to the config file
     String localPath = String(fileType) + String(JSON_SUFFIX);
     return HelperBase::writeConfigFile(newdoc, localPath.c_str());
@@ -716,18 +751,70 @@ String HelperBase::getRemoteTs(const char* deviceName) {
 }
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+// True only if all three config slices exist locally and hold usable data.
+// Guards the _ts skip path: NVS survives an "Upload Filesystem Image", so a
+// matching _ts must never be trusted when SPIFFS was just reset to the
+// repo defaults — that would run the device on placeholder groups.
+bool HelperBase::localConfigUsable() {
+  const char* slices[3] = { DEVICE_CONFIG_PATH, IRRIG_CONFIG_PATH, SENS_CONFIG_PATH };
+  for (int i = 0; i < 3; i++) {
+    String path = String(slices[i]) + String(JSON_SUFFIX);
+    if (!SPIFFS.exists(path.c_str())) {
+      LogFire.log("localConfig: " + path + " missing", 2);
+      return false;
+    }
+    DynamicJsonDocument doc = HelperBase::readConfigFile(path.c_str());
+    // A slice holding only "checksum" (or nothing) carries no usable config.
+    if (doc.isNull() || !doc.is<JsonObject>() || doc.as<JsonObject>().size() < 2) {
+      LogFire.log("localConfig: " + path + " empty/unusable", 2);
+      return false;
+    }
+  }
+  return true;
+}
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+// The synced _ts lives on SPIFFS, NOT in NVS: it must be wiped by the same
+// "Upload Filesystem Image" that resets the config files. Keeping it in NVS
+// would let a freshly uploaded filesystem (repo placeholder groups) still look
+// "up to date" and skip the download.
+String HelperBase::readLocalTs() {
+  if (!SPIFFS.exists(CFG_TS_PATH)) return String("");
+  File f = SPIFFS.open(CFG_TS_PATH, "r");
+  if (!f) return String("");
+  String ts = f.readStringUntil('\n');
+  f.close();
+  ts.trim();
+  return ts;
+}
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+bool HelperBase::writeLocalTs(const String& ts) {
+  File f = SPIFFS.open(CFG_TS_PATH, "w");
+  if (!f) {
+    LogFire.log("writeLocalTs: cannot open " + String(CFG_TS_PATH), 2);
+    return false;
+  }
+  f.print(ts);
+  f.close();
+  return true;
+}
+//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
 bool HelperBase::syncConfig(){
   // Skip download path: ask server for current device _ts; if it matches the
-  // last successfully synced value (NVS), all 3 slices are already up-to-date.
-  Preferences prefs;
+  // value stored alongside the config files, all 3 slices are already up-to-date.
   String remoteTs = HelperBase::getRemoteTs(DEVICE_NAME);
   if (remoteTs.length() > 0) {
-    prefs.begin("bewae", true);
-    String localTs = prefs.getString("cfg_ts", "");
-    prefs.end();
+    String localTs = HelperBase::readLocalTs();
     if (remoteTs == localTs) {
-      LogFire.log("syncConfig: skip (ts " + remoteTs + ")", 0);
-      return false;
+      if (HelperBase::localConfigUsable()) {
+        LogFire.log("syncConfig: skip (ts " + remoteTs + ")", 0);
+        return false;
+      }
+      // ts marker present but the config itself is gone/blank — download anyway
+      LogFire.log("syncConfig: ts matches but local config unusable, forcing full sync", 2);
+      SPIFFS.remove(CFG_TS_PATH);
     }
   }
 
@@ -738,9 +825,7 @@ bool HelperBase::syncConfig(){
   if (!count) {
     LogFire.log("Successfully synched Config!", 1);
     if (remoteTs.length() > 0) {
-      prefs.begin("bewae", false);
-      prefs.putString("cfg_ts", remoteTs);
-      prefs.end();
+      HelperBase::writeLocalTs(remoteTs);
     }
   }
   else{
@@ -783,8 +868,12 @@ void HelperBase::system_sleep() {
 }
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+// Default stub: boards without a MUX (e.g. Board5v5) inherit this. Signal "unsupported"
+// with a negative value so the sensor layer can drop the reading instead of logging a 0.
 void HelperBase::controll_mux(uint8_t channel, String mode, int *val) {
-    // Provide a new implementation of system_sleep specific to Helper_config1_alternate here
+    LogFire.log("controll_mux: no MUX on this board (HW_BOARD), channel " + String(channel)
+                + " unsupported — use sensor mode \"analog\"", 3);
+    if (val != nullptr) *val = -1;
 }
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
