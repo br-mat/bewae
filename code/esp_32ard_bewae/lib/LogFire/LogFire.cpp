@@ -19,6 +19,11 @@ void LogFireClass::localOnly(bool enable) {
     if (enable) _disconnect();
 }
 
+void LogFireClass::setTimeout(uint16_t ms) {
+    _timeoutMs = ms;
+    _disconnect();   // force re-open so the new timeout takes effect
+}
+
 String LogFireClass::_buildUrl() {
     return "http://" + _host + ":" + String(_port) + "/log";
 }
@@ -31,7 +36,8 @@ void LogFireClass::_ensureConnected() {
         #else
           _http.begin(_wifiClient, url);
         #endif
-        _http.setTimeout(1000);
+        _http.setTimeout(_timeoutMs);
+        _http.setConnectTimeout(_timeoutMs);
         _http.addHeader("Content-Type", "text/plain");
         _http.setReuse(true);
         _connected = true;

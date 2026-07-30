@@ -105,6 +105,7 @@ void setup() {
   LogFire.begin(DEVICE_NAME, "0.0.0.0");
   LogFire.mirrorSerial(true);
   LogFire.localOnly(true);
+  LogFire.setTimeout(LOGFIRE_TIMEOUT_MS); // never let a slow log endpoint stall the loop
   LogFire.log("setup start", 1);
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -311,7 +312,9 @@ void loop(){
       LogFire.log("water: config invalid", 3);
     } else {
       JsonObject groups = doc.as<JsonObject>();
+      // "checksum" is bookkeeping, not a group — don't count it against the limit
       int numgroups = groups.size();
+      if (groups.containsKey("checksum")) numgroups--;
 
       if (numgroups > max_groups) {
         LogFire.log("water: too many groups=" + String(numgroups), 3);
@@ -323,10 +326,12 @@ void loop(){
 
         for (JsonObject::iterator it = groups.begin(); it != groups.end(); ++it) {
           if (String(it->key().c_str()) == String("checksum")) continue;
+          if (j >= max_groups) break;
+          // A single malformed group must not stop the healthy ones behind it
           if (!Group[j].loadScheduleConfig(*it)) {
-            LogFire.log("water: schedule load failed group=" + String(it->key().c_str()), 3);
+            LogFire.log("water: schedule load failed group=" + String(it->key().c_str()) + ", skipping it", 3);
             Group[j].reset();
-            break;
+            continue;
           }
           j++;
         }
@@ -338,9 +343,15 @@ void loop(){
 #endif
         HWHelper.enablePeripherals();
 
-        // Read RTC once — shared across all group calls (avoids N I2C reads per loop iteration)
-        struct tm waterTime;
-        HWHelper.readTime(&waterTime);
+        // Use the SAME timestamp that decided to water (Phase 1), not a fresh read.
+        // Re-reading here let the two disagree: Phase 1 flags the hour change and sets
+        // `thirsty`, then 20-35s of sync/sense/publish pass, and a second read could land
+        // in the next hour — so a group scheduled for the triggering hour was evaluated
+        // against a later one and silently skipped ("starting cycle h=17" followed by
+        // "skip (not scheduled h=20)"). Reusing `now` keeps the decision consistent with
+        // its trigger, keeps last_hour and up[] stamped with the same hour, and saves an
+        // RTC/NTP round trip per watering cycle.
+        const struct tm& waterTime = now;
 
         bool still_watering = true;
         while (still_watering) {
@@ -359,6 +370,31 @@ void loop(){
           }
         }
         LogFire.log("water: complete", 1);
+
+        ////////////////////////////////////////////////////////////////////////////////////////////////////////////
+        // Report delivered water. Deliberately AFTER the watering loop: no network call
+        // may ever sit between a valve opening and closing, so a slow InfluxDB write can
+        // only delay the sleep, never a running irrigation.
+        // Measurement = group name (own series per group), field = "watering", value = seconds.
+        // A group that was due but got 0s is still reported, so a wm=0 suppression is
+        // visible as data instead of looking like a device outage.
+        ////////////////////////////////////////////////////////////////////////////////////////////////////////////
+#ifndef OFFLINE_TEST
+        if (PUBDATA) {
+          int reported = 0;
+          for (int i = 0; i < j; i++) {
+            if (!Group[i].wasDueThisCycle()) continue;
+            int secs = Group[i].getWateredSeconds();
+            if (HWHelper.pubInfluxData(&influx_client, String(Group[i].getName()),
+                                       String("watering"), (float)secs)) {
+              reported++;
+            }
+            LogFire.log("water: reported group \"" + String(Group[i].getName()) + "\" = "
+                        + String(secs) + "s", 1);
+          }
+          if (reported) LogFire.log("water: " + String(reported) + " group report(s) published", 1);
+        }
+#endif
       }
     }
   }
@@ -426,22 +462,54 @@ long sensoringTask(){
     LogFire.log("sensors: " + String(obj.size()) + " to read", 1);
     for (JsonObject::iterator it = obj.begin(); it != obj.end(); ++it){
       String id = it->key().c_str();
+      // "checksum" is bookkeeping added by writeConfigFile(), not a measurement point
+      if (id == String("checksum")) continue;
       JsonObject sensorConfig = it->value().as<JsonObject>();
+      // an intentionally disabled sensor is not a fault — don't warn about it
+      bool disabled = sensorConfig.containsKey("ss") && sensorConfig["ss"].as<int>() != 1;
       // create & fill data
       SensorData data = Sensors.measurePoint(&HWHelper, id, sensorConfig);
+      if (!data.valid) {
+        // misconfigured or failed read — never publish a substitute value
+        if (!disabled) {
+          LogFire.log("sensor \"" + id + "\": no valid reading, not published", 2);
+        }
+        continue;
+      }
       LogFire.log("sensor \"" + data.name + "\": " + String(data.data) + " (" + data.field + ")", 0);
       // Add the new SensorData object to the vector
       dataVecTest.push_back(data);
     }
   }
 
-  // Publish data vector
-  bool success = Sensors.pubVector(&influx_client, dataVecTest);
-  if(success){
-    LogFire.log("Sensor data published", 1);
+#if defined(SIM_CLOCK) || defined(OFFLINE_TEST)
+  // BENCH ONLY: one synthetic point so the publish path can be verified end-to-end
+  // without sensor hardware. Compiled out of production builds entirely — a config
+  // left over from a bench run therefore cannot inject fake data into a real bucket.
+  // Its own measurement name keeps it trivially filterable/deletable in InfluxDB.
+  {
+    SensorData sim;
+    sim.name  = "bench_sim";
+    sim.field = "value";
+    sim.data  = 20.0f + 10.0f * sinf((float)millis() / 30000.0f); // slow sweep 10..30
+    sim.valid = true;
+    LogFire.log("bench: synthetic point bench_sim=" + String(sim.data), 1);
+    dataVecTest.push_back(sim);
   }
-  else{
-    LogFire.log("InfluxDB publish failed", 2);
+#endif
+
+  // Publish data vector
+  if (dataVecTest.empty()) {
+    LogFire.log("sensors: no valid readings this cycle, nothing to publish", 2);
+  }
+  else {
+    bool success = Sensors.pubVector(&influx_client, dataVecTest);
+    if(success){
+      LogFire.log("Sensor data published", 1);
+    }
+    else{
+      LogFire.log("InfluxDB publish incomplete", 2);
+    }
   }
   // shut down additional systems
   HWHelper.disablePeripherals();
@@ -511,6 +579,18 @@ void checkOverrides(bool hour_changed, int current_hour, int current_day) {
       continue;
     }
 
+    // Never trust the requested duration — the web form has no server-side validation
+    // and a typo here would water for as long as it says.
+    if (duration <= 0) {
+      LogFire.log("override: " + key + " invalid duration " + String(duration) + "s, ignored", 2);
+      continue;
+    }
+    if (duration > max_total_water_time_sec) {
+      LogFire.log("override: " + key + " duration " + String(duration) + "s exceeds max "
+                  + String(max_total_water_time_sec) + "s, clamped", 2);
+      duration = max_total_water_time_sec;
+    }
+
     // If this wake is also a scheduled hour that hasn't fired yet, combine both amounts.
     // "Same time" = hour_changed is true AND the group's timetable includes this hour.
     // Any other wake = override amount only.
@@ -546,6 +626,12 @@ void checkOverrides(bool hour_changed, int current_hour, int current_day) {
       }
     } else {
       LogFire.log("override: queued " + key + " " + String(duration) + "s", 1);
+    }
+    // Combined (override + same-hour scheduled) must respect the same ceiling
+    if (combined > max_total_water_time_sec) {
+      LogFire.log("override: " + key + " combined " + String(combined) + "s clamped to "
+                  + String(max_total_water_time_sec) + "s", 2);
+      combined = max_total_water_time_sec;
     }
     runDoc[key]["dty"] = combined;
     runDoc[key]["ovr"] = 1;

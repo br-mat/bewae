@@ -19,11 +19,15 @@ public:
     void log(const String& message, uint8_t level = 0);
     void mirrorSerial(bool enable);
     void localOnly(bool enable);
+    // Cap how long a single log POST may block the caller. Default stays 1000 ms
+    // so upstream behaviour is unchanged unless a sketch opts in.
+    void setTimeout(uint16_t ms);
 
 private:
     String _deviceName;
     String _host;
     uint16_t _port = 1880;
+    uint16_t _timeoutMs = 1000;
     bool _mirrorSerial = true;
     bool _localOnly = false;
 
