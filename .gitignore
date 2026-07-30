@@ -23,5 +23,9 @@ __pycache__/
 # Local AI-assisted session docs (implemented, archived for reference only)
 archive/
 
-# Claude Code local state
+# AI assistant files — local only, never committed
 .claude/
+CLAUDE.md
+AGENTS.md
+.cursorrules
+.github/copilot-instructions.md
