@@ -28,13 +28,79 @@ bool BasicSensor::pubData(InfluxDBClient* influx_client, String name, String fie
 }
 
 // funciton to publish a whole data vector
+// Returns true only if every point was written — a partial publish is a failure,
+// otherwise a half-empty upload looks identical to a healthy one in the log.
 bool BasicSensor::pubVector(InfluxDBClient* influx_client, const std::vector<SensorData>& sensors) {
-    // Publish data from the internal vector
-    bool success = false;
+    int written = 0;
+    int failed = 0;
+
+    // Collect the publishable points first, so connectivity is only paid for
+    // when there is actually something to send.
+    std::vector<const SensorData*> queue;
     for (const SensorData& sensor : sensors) {
-        success |= HWHelper.pubInfluxData(influx_client, sensor.name, sensor.field, sensor.data);
+        if (!sensor.valid || isnan(sensor.data)) {
+            LogFire.log("influx: skipping invalid reading \"" + sensor.name + "\"", 2);
+            failed++;
+            continue;
+        }
+        if (sensor.name.length() == 0) {
+            LogFire.log("influx: skipping point with empty sensor name (field " + sensor.field + ")", 2);
+            failed++;
+            continue;
+        }
+        queue.push_back(&sensor);
     }
-    return success;
+
+    if (queue.empty()) {
+        LogFire.log("influx: no publishable points (" + String(failed) + " invalid)", 2);
+        return false;
+    }
+
+#ifdef OFFLINE_TEST
+    // Bench builds never touch the radio: print what would be sent so the
+    // measurement path stays under test without a WiFi timeout per point.
+    for (const SensorData* s : queue) {
+        LogFire.log("influx (offline): would publish " + s->name + "=" + String(s->data)
+                    + " (" + s->field + ")", 1);
+    }
+    LogFire.log("influx (offline): " + String(queue.size()) + " point(s) simulated, "
+                + String(failed) + " invalid", 1);
+    return failed == 0;
+#else
+    // Connectivity is a property of the batch, not of each point. connectWifi()
+    // burns ~7.8s of retries when the network is down, so paying it per sensor
+    // would waste minutes of battery per cycle during an outage.
+    if (!HWHelper.connectWifi()) {
+        LogFire.log("influx: WiFi unavailable, dropping " + String(queue.size())
+                    + " point(s) this cycle (" + String(failed) + " already invalid)", 3);
+        return false;
+    }
+
+    for (size_t i = 0; i < queue.size(); i++) {
+        const SensorData* s = queue[i];
+        if (HWHelper.pubInfluxData(influx_client, s->name, s->field, s->data)) {
+            written++;
+            continue;
+        }
+        failed++;
+        // Distinguish "link died mid-batch" from "InfluxDB rejected this point":
+        // only the former justifies abandoning the rest, and it caps the radio
+        // cost at one further reconnect attempt instead of one per point.
+        if (WiFi.status() != WL_CONNECTED) {
+            int remaining = (int)(queue.size() - i - 1);
+            if (remaining > 0) {
+                LogFire.log("influx: connection lost mid-batch, abandoning " + String(remaining)
+                            + " remaining point(s)", 3);
+                failed += remaining;
+            }
+            break;
+        }
+    }
+
+    LogFire.log("influx: " + String(written) + " point(s) written, " + String(failed) + " skipped/failed",
+                failed ? 2 : 1);
+    return failed == 0 && written > 0;
+#endif
 }
 
 
@@ -52,8 +118,14 @@ float BasicSensor::analoghandler(uint8_t hardwarePin){
 
 float BasicSensor::analogVhandler(uint8_t virtualPin){
     // measurement performed either default or relative (in %); in case of problems increase delay of controll_mux
-    int resultm = 0;
+    int resultm = -1;
     helper->controll_mux(virtualPin, "read", &resultm); // use virtualPin on MUX and read its value
+
+    // Boards without a MUX inherit the stub, which reports -1. Do not pass that on as data.
+    if (resultm < 0) {
+        LogFire.log("sensor: vanalog channel " + String(virtualPin) + " unavailable on this board", 2);
+        return NAN;
+    }
 
     // return result (float)
     return resultm;
@@ -72,6 +144,12 @@ float BasicSensor::onewirehandler(){
     float temperatureC = 0;
     temperatureC = this->ds18b20Module.getTempCByIndex(0);
 
+    // -127 is the library's "no device on the bus" marker, 85 its power-on default
+    if (temperatureC <= DEVICE_DISCONNECTED_C) {
+        LogFire.log("sensor: DS18B20 not responding (soiltemp)", 2);
+        return NAN;
+    }
+
     // Return the measured and processed temperature value
     return temperatureC;
 }
@@ -82,7 +160,7 @@ float BasicSensor::bmetemphandler(){
     delay(1); // give sensor time to settle
     if (!bmeModule->begin(BME280_I2C_ADDRESS)) {
         LogFire.log("sensor: BME280 not found (temp), check wiring", 2);
-        return 0;
+        return NAN;
     }
     float val = 0;
     val = bmeModule->readTemperature();
@@ -95,7 +173,7 @@ float BasicSensor::bmehumhandler(){
     delay(1); // give sensor time to settle
     if (!bmeModule->begin(BME280_I2C_ADDRESS)) {
         LogFire.log("sensor: BME280 not found (hum), check wiring", 2);
-        return 0;
+        return NAN;
     }
     float val = 0;
     val = bmeModule->readHumidity();
@@ -108,7 +186,7 @@ float BasicSensor::bmepresshandler(){
     delay(1); // give sensor time to settle
     if (!bmeModule->begin(BME280_I2C_ADDRESS)) {
         LogFire.log("sensor: BME280 not found (press), check wiring", 2);
-        return 0;
+        return NAN;
     }
     float val = 0;
     val = bmeModule->readPressure();
@@ -123,8 +201,10 @@ float BasicSensor::measuref(HelperBase* helper, const JsonObject& sensorConfig) 
     int virtualPin_;
     int hardwarePin_;
 
-    float measurmentraw;
-    float measurmentPub;
+    // NAN = "no reading"; every early return below keeps it that way so a failed
+    // sensor is dropped by pubVector instead of being published as a real value.
+    float measurmentraw = NAN;
+    float measurmentPub = NAN;
 
     // validate JSON: Check for the presence of the additive and factor properties
     /*
@@ -142,27 +222,27 @@ float BasicSensor::measuref(HelperBase* helper, const JsonObject& sensorConfig) 
         high_limit_ = sensorConfig["hl"].as<int>();
     } else {
         LogFire.log("measuref: 'hl' missing in sensor config", 2);
-        return 0;
+        return NAN;
     }
     if (sensorConfig.containsKey("ll")) {
         low_limit_ = sensorConfig["ll"].as<int>();
     } else {
         LogFire.log("measuref: 'll' missing in sensor config", 2);
-        return 0;
+        return NAN;
     }
     if (sensorConfig.containsKey("sp")) {
         virtualPin_ = sensorConfig["sp"].as<uint16_t>();
         hardwarePin_ = sensorConfig["sp"].as<uint16_t>();
     } else {
         LogFire.log("measuref: 'sp' missing in sensor config", 2);
-        return 0;
+        return NAN;
     }
     if (sensorConfig.containsKey("sm")) {
         String mode = sensorConfig["sm"];
         if (mode == String("analog")) {
             if (!HWHelper.checkAnalogPin(hardwarePin_)) {
                 LogFire.log("measuref: invalid analog pin " + String(hardwarePin_), 2);
-                return 0;
+                return NAN;
             }
             measurmentraw = analoghandler(hardwarePin_);
         } else if (mode == String("vanalog")) {
@@ -177,11 +257,27 @@ float BasicSensor::measuref(HelperBase* helper, const JsonObject& sensorConfig) 
             measurmentraw = onewirehandler();
         } else {
             LogFire.log("measuref: unknown mode '" + mode + "'", 2);
-            return 0;
+            return NAN;
         }
+    } else {
+        LogFire.log("measuref: 'sm' (sensor mode) missing in sensor config", 2);
+        return NAN;
     }
+
+    // A handler that could not read reports NAN — stop here, do not scale garbage
+    if (isnan(measurmentraw)) {
+        return NAN;
+    }
+
     // check if rel measurement is needed
     if ((high_limit_ != 0) && (low_limit_ != 0)) {
+        // constrain() silently pins every value to the lower bound when ll >= hl,
+        // which looks like a frozen sensor. Reject the calibration instead.
+        if (low_limit_ >= high_limit_) {
+            LogFire.log("measuref: invalid calibration ll=" + String(low_limit_) + " >= hl="
+                        + String(high_limit_) + ", reading dropped", 2);
+            return NAN;
+        }
         float temp = (float)measurmentraw;
         float result_;
         temp = measurmentraw + 0.5;
@@ -222,16 +318,16 @@ SensorData BasicSensor::measurePoint(HelperBase* helper, const String& id, const
     // check if sensor is enabled (ss flag)
     if (sensorConfig.containsKey("ss") && sensorConfig["ss"].as<int>() != 1) {
         LogFire.log("sensor \"" + id + "\": disabled (ss!=1), skip", 0);
-        SensorData dataPoint;
+        SensorData dataPoint;          // valid stays false — nothing gets published
         dataPoint.name = name_;
         dataPoint.field = field_;
-        dataPoint.data = 0;
         return dataPoint;
     }
 
     // create and fill dataPoint
     SensorData dataPoint;
     dataPoint.data = measuref(helper, sensorConfig);
+    dataPoint.valid = !isnan(dataPoint.data) && name_.length() > 0;
     dataPoint.name = name_;
     dataPoint.field = field_;
     return dataPoint;

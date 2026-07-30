@@ -144,6 +144,12 @@ bool SwitchController::updateSwitches(){
     return true;
   }
   else {
+    // Force every switch off — do not leave previous/uninitialised state in place
+    main_switch = false;
+    irrigation_system_switch = false;
+    datalogging_switch = false;
+    placeholder3 = false;
+    name = String("");
     LogFire.log("switches: could not read " + String(sensorPath) + ", all switches forced false", 3);
     return false;
   }

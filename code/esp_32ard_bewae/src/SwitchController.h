@@ -18,11 +18,11 @@ class SwitchController {
   private:
     String name; // device name
 
-    // SWITCH VARIABLES:
-    bool main_switch; // main switch
-    bool datalogging_switch; // dataloging switch
-    bool irrigation_system_switch; // irrigation system switch
-    bool placeholder3; // switch
+    // SWITCH VARIABLES: default to OFF — an unreadable config must never enable hardware
+    bool main_switch = false; // main switch
+    bool datalogging_switch = false; // dataloging switch
+    bool irrigation_system_switch = false; // irrigation system switch
+    bool placeholder3 = false; // switch
 
     HelperBase* helper;
 

@@ -40,10 +40,14 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 // basic data structure with name and value
+// valid == false means "do not publish": sensor disabled, misconfigured, or read failed.
+// Publishing a 0 in those cases would look like a real measurement to Grafana and to
+// the Pi's soil-moisture check.
 struct SensorData {
     String name;
     String field;
-    float data;
+    float data = NAN;
+    bool valid = false;
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -63,7 +67,7 @@ class BasicSensor {
 
     // function to publish a data point
     bool pubData(InfluxDBClient* influx_client, String name, String field, float value);
-    // funciton to publish a whole data vector
+    // funciton to publish a whole data vector, true only if every valid point was written
     bool pubVector(InfluxDBClient* influx_client, const std::vector<SensorData>& sensors);
 
     // handlers
