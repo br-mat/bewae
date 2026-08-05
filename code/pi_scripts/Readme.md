@@ -87,10 +87,10 @@ the Bewae bucket used for control diagnostics and soil-moisture checks.
   "forecast_max_age_hours": 4,
   "nodered_url": "http://localhost:1880",
   "config_path": "/home/homepi/bewae/full-config.json",
-  "baseline_temp": 25,
-  "baseline_humidity": 50,
-  "baseline_wind": 5,
-  "baseline_cloud_cover": 30,
+  "elevation_m": 353,
+  "wind_height_m": 10,
+  "et0_reference_mm_day": 4.6,
+  "rain_mode": "balance",
   "rain_threshold_mm": 5,
   "rain_hard_cutoff_mm": 15,
   "multiplier_max": 2.0,
@@ -110,9 +110,12 @@ the Bewae bucket used for control diagnostics and soil-moisture checks.
 | `forecast_source` | Forecast source tag, usually `openweathermap` |
 | `forecast_max_age_hours` | Reject forecast rows older than this by `issued_at_unix` |
 | `nodered_url` | Base URL for Node-RED config reads and `wm` writes |
-| `baseline_temp` / `baseline_humidity` / `baseline_wind` / `baseline_cloud_cover` | Reference weather for `wm = 1.0` |
-| `rain_threshold_mm` | Effective forecast rain above this reduces `wm` to 0 |
-| `rain_hard_cutoff_mm` | Effective forecast rain above this immediately sets `wm = 0` |
+| `elevation_m` | Site elevation; raises clear-sky radiation slightly (FAO-56 Eq. 37). 353 m adds ~0.9 % |
+| `wind_height_m` | Height the wind is reported at; OpenWeatherMap uses 10 m |
+| `et0_reference_mm_day` | ET0 of the day `pw` is calibrated for. `wm = 1.0` on such a day |
+| `rain_mode` | `balance` subtracts forecast rain from demand; `factor` uses the two thresholds below |
+| `rain_threshold_mm` | `factor` mode only: effective rain above this reduces `wm` to 0 |
+| `rain_hard_cutoff_mm` | `factor` mode only: effective rain above this immediately sets `wm = 0` |
 | `multiplier_max` | Maximum weather multiplier |
 | `wet_threshold` | Soil moisture percent above which `wm` is forced to 0 |
 | `sensor_measurement` | InfluxDB measurement name for sensor data |
@@ -149,22 +152,37 @@ The Python script then uses the first 8 valid 3-hour blocks.
 
 ---
 
-## Multiplier Formula V3
+## Multiplier Formula V4
 
-The multiplier uses Penman-Monteith reference ET0 from
-`estimate_water_loss.reference_et0()`. It computes ET0 for the actual forecast
-blocks and for the configured baseline weather over the same timestamps:
+The multiplier uses FAO-56 hourly reference evapotranspiration (`fao56.py`,
+Eq. 53) summed over the next 24 hours, in millimetres:
 
 ```text
-drying_ratio = sum(ET0(actual forecast)) / sum(ET0(baseline weather))
+et0_mm = sum over the 8 forecast blocks of ET0(block) * 3 hours
 ```
 
-Rain is summed for the same 24-hour window and weighted by probability of
+Rain is summed over the same window and weighted by probability of
 precipitation:
 
 ```text
 effective_rain_mm = sum(rain_3h * (0.5 + 0.5 * pop))
-rain_factor = 1 - effective_rain_mm / rain_threshold_mm
+```
+
+How rain is applied depends on `rain_mode`:
+
+```text
+balance (default):  demand_mm = max(0, et0_mm - effective_rain_mm)
+factor:             demand_mm = et0_mm * rain_factor
+                    rain_factor = 1 - effective_rain_mm / rain_threshold_mm,
+                                  0 at or above rain_hard_cutoff_mm
+```
+
+The demand is then divided by the ET0 of the day the configured watering time
+`pw` was calibrated for:
+
+```text
+weather_factor     = demand_mm / et0_reference_mm_day
+weather_factor_dry =    et0_mm / et0_reference_mm_day
 ```
 
 Per plant group:
@@ -172,18 +190,21 @@ Per plant group:
 ```text
 plant_factor = pls / 100
 
-normal:     wm = clamp(drying_ratio * rain_factor * plant_factor, 0.0, multiplier_max)
-under roof: wm = clamp(drying_ratio * plant_factor, 0.0, multiplier_max)
+normal:     wm = clamp(weather_factor     * plant_factor, 0.0, multiplier_max)
+under roof: wm = clamp(weather_factor_dry * plant_factor, 0.0, multiplier_max)
 ```
 
-`kc` is no longer read by the Pi multiplier. Existing stored `kc` fields can
-remain in the config until the Node-RED UI and firmware cleanup pass removes
-dead fields.
+So `wm = 1.0` means "a day as evaporative as the reference day": water exactly
+`pw` seconds. Groups with `ignore_rain = true` are under a roof and ignore the
+forecast rain.
 
-If effective forecast rain reaches `rain_hard_cutoff_mm`, `rain_factor` becomes
-0 and all normal, rain-exposed groups get `wm = 0`. Groups with
-`ignore_rain = true` skip the rain factor and still use
-`drying_ratio * plant_factor`.
+`kc` is not read by the Pi multiplier. Existing stored `kc` fields can remain in
+the config until the Node-RED UI and firmware cleanup pass removes dead fields.
+
+V3 normalised against a synthetic "baseline day" held at constant temperature,
+humidity and wind for all 24 hours. That is not a day that can occur, and it
+left a hot clear day scoring below 1.0. The `baseline_*` config keys are no
+longer read.
 
 ---
 
