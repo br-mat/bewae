@@ -3,16 +3,25 @@
 # Assumptions:
 #   - Scripts live in /home/pi/bewae
 #   - config.json is in the same directory
-#   - python3 is on cron's PATH; use /usr/bin/python3 if needed
+#   - python3 is on cron's PATH; use an absolute path or a venv path if not
 #   - Run as the normal Pi user, not root
+#   - util-linux `flock` is present (it is on Raspberry Pi OS by default)
 #
 # Verify after install with: crontab -l
+# Watch a run with:          tail -f /home/pi/bewae/cron.log
 
 # Keep the forecast bucket fresh. OpenWeatherMap free forecast updates every 3h.
-10 */3 * * *  cd /home/pi/bewae && python3 store_weather_forecast.py       >> /home/pi/bewae/cron.log 2>&1
+# Skip this line if a separate weather collector already schedules it.
+10 */3 * * *  cd /home/pi/bewae && python3 store_weather_forecast.py >> /home/pi/bewae/cron.log 2>&1
 
-# Calculate one 24h weather multiplier before the morning watering window.
-0  6  * * *  cd /home/pi/bewae && python3 calculate_weather_multiplier.py >> /home/pi/bewae/cron.log 2>&1
-
-# Run soil moisture override after weather multiplier so wet soil can force wm=0.
-5  6  * * *  cd /home/pi/bewae && python3 check_soil_moisture.py          >> /home/pi/bewae/cron.log 2>&1
+# One daily irrigation job, before the earliest watering hour in the timetable.
+#
+# Both scripts run in a single sequential command on purpose:
+#   - check_soil_moisture must run AFTER calculate_weather_multiplier, or its
+#     wm=0 wet-soil veto is overwritten by the multiplier a moment later. Two
+#     cron lines minutes apart only assume that ordering; this guarantees it.
+#   - `;` not `&&` so the wet-soil veto still applies if the multiplier failed
+#     and left a stale wm behind.
+#   - flock -n stops a hung or slow run from overlapping the next day's, and
+#     exits quietly rather than queueing.
+0 6 * * *  cd /home/pi/bewae && flock -n /tmp/bewae-irrigation.lock -c 'python3 calculate_weather_multiplier.py; python3 check_soil_moisture.py' >> /home/pi/bewae/cron.log 2>&1
