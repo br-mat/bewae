@@ -1,9 +1,17 @@
 #!/usr/bin/env python3
-"""Calculate V3 weather-based irrigation multipliers from stored forecast data.
+"""Calculate V4 weather-based irrigation multipliers from stored forecast data.
 
-V3 uses a Penman-Monteith reference ET0 ratio over the next 24 hours:
+V4 expresses the forecast as FAO-56 reference evapotranspiration in millimetres
+over the next 24 hours, then divides by the ET0 of the day the configured
+watering time `pw` is calibrated for:
 
-    wm = clamp(drying_ratio * rain_factor * (pls / 100), 0, multiplier_max)
+    demand_mm = max(0, et0_mm - effective_rain_mm)     # rain_mode "balance"
+    wm        = clamp(demand_mm / et0_reference_mm_day * pls/100,
+                      0, multiplier_max)
+
+V3 instead normalised against a synthetic "baseline day" held at constant
+temperature, humidity and wind for all 24 hours. That is not a day that can
+occur, and it left a hot clear day scoring below 1.0.
 
 The Node-RED endpoints and ESP-facing wm wire format are unchanged.
 Designed to run via crontab once daily at 06:00.
@@ -29,14 +37,19 @@ from weather_utils import (
 
 logger = setup_logger("weather_multiplier", "weather_multiplier.log")
 
+# The OpenWeatherMap 5-day forecast is served in 3-hour blocks, so each block's
+# hourly ET0 rate covers three hours. V3 could ignore this because it compared
+# two sums; V4 needs real millimetres.
+BLOCK_HOURS = 3.0
+
 
 def clamp(value, minimum, maximum):
     return max(minimum, min(value, maximum))
 
 
-def drying_score_v3(block, lat, lon):
-    """Reference ET0 for one forecast block."""
-    return reference_et0(
+def block_et0_mm(block, lat, lon, elevation_m, wind_height_m):
+    """FAO-56 reference ET0 for one forecast block, in millimetres."""
+    rate_mm_per_h = reference_et0(
         wind_ms=block["wind_speed"],
         temp=block["temp"],
         humidity=block["humidity"],
@@ -45,29 +58,10 @@ def drying_score_v3(block, lat, lon):
         when_utc=block["time"],
         lat_deg=lat,
         lon_deg=lon,
+        elevation_m=elevation_m,
+        wind_height_m=wind_height_m,
     )
-
-
-def baseline_drying_sum_v3(blocks, config, lat, lon):
-    """Baseline ET0 over the same forecast timestamps as the actual weather."""
-    baseline_temp = float(config.get("baseline_temp", 25.0))
-    baseline_humidity = float(config.get("baseline_humidity", 50.0))
-    baseline_wind = float(config.get("baseline_wind", 5.0))
-    baseline_cloud_cover = float(config.get("baseline_cloud_cover", 30.0))
-
-    return sum(
-        reference_et0(
-            wind_ms=baseline_wind,
-            temp=baseline_temp,
-            humidity=baseline_humidity,
-            pressure=block["pressure"] / 10.0,
-            cloud_cover=baseline_cloud_cover,
-            when_utc=block["time"],
-            lat_deg=lat,
-            lon_deg=lon,
-        )
-        for block in blocks
-    )
+    return rate_mm_per_h * BLOCK_HOURS
 
 
 def calculate_rain_factor(rain_mm, threshold_mm, hard_cutoff_mm):
@@ -91,22 +85,27 @@ def calculate_rain_factor(rain_mm, threshold_mm, hard_cutoff_mm):
 
 def compute_factors(blocks, config, lat, lon):
     """
-    Calculate aggregate V3 weather factors for the next forecast blocks.
+    Calculate aggregate V4 weather factors for the next forecast blocks.
 
-    Returns a dict with actual/baseline drying sums, drying_ratio, rain values,
-    rain_factor, and base_factor.
+    Returns a dict with the 24 h ET0 in mm, rain values, the rain factor, and
+    the two weather factors the groups are scaled by: `weather_factor` (rain
+    subtracted) and `weather_factor_dry` (rain ignored, for roofed groups).
     """
     if not blocks:
         raise ValueError("No forecast blocks available")
 
-    actual_sum = sum(drying_score_v3(block, lat, lon) for block in blocks)
-    baseline_sum = baseline_drying_sum_v3(blocks, config, lat, lon)
+    elevation_m = float(config.get("elevation_m", 0.0))
+    wind_height_m = float(config.get("wind_height_m", 10.0))
+    reference_mm = float(config.get("et0_reference_mm_day", 4.6))
+    if reference_mm <= 0:
+        raise ValueError(
+            f"et0_reference_mm_day must be positive, got {reference_mm}"
+        )
 
-    if baseline_sum <= 0:
-        logger.warning("Baseline drying sum is zero or negative; using ratio 1.0")
-        drying_ratio = 1.0
-    else:
-        drying_ratio = actual_sum / baseline_sum
+    et0_mm = sum(
+        block_et0_mm(block, lat, lon, elevation_m, wind_height_m)
+        for block in blocks
+    )
 
     total_rain_mm = sum(block["rain_3h"] for block in blocks)
     effective_rain_mm = sum(
@@ -114,28 +113,44 @@ def compute_factors(blocks, config, lat, lon):
         for block in blocks
     )
 
-    rain_threshold = float(config.get("rain_threshold_mm", 5.0))
-    rain_hard_cutoff = float(config.get("rain_hard_cutoff_mm", 15.0))
-    rain_factor = calculate_rain_factor(
-        effective_rain_mm, rain_threshold, rain_hard_cutoff
-    )
-    base_factor = drying_ratio * rain_factor
+    rain_mode = str(config.get("rain_mode", "balance")).lower()
+    if rain_mode == "balance":
+        # Water balance: rain and ET0 are both mm over the same area, so the
+        # forecast rain simply cancels part of the demand.
+        demand_mm = max(0.0, et0_mm - effective_rain_mm)
+        rain_factor = demand_mm / et0_mm if et0_mm > 0 else 0.0
+    elif rain_mode == "factor":
+        rain_factor = calculate_rain_factor(
+            effective_rain_mm,
+            float(config.get("rain_threshold_mm", 5.0)),
+            float(config.get("rain_hard_cutoff_mm", 15.0)),
+        )
+        demand_mm = et0_mm * rain_factor
+    else:
+        raise ValueError(
+            f"rain_mode must be 'balance' or 'factor', got {rain_mode!r}"
+        )
+
+    weather_factor = demand_mm / reference_mm
+    weather_factor_dry = et0_mm / reference_mm
 
     logger.info(
-        f"V3 actual_sum={actual_sum:.4f}, baseline_sum={baseline_sum:.4f}, "
-        f"drying_ratio={drying_ratio:.3f}, rain={total_rain_mm:.1f}mm, "
-        f"effective_rain={effective_rain_mm:.1f}mm, "
-        f"rain_factor={rain_factor:.2f}, base_factor={base_factor:.2f}"
+        f"V4 et0={et0_mm:.2f}mm/24h, reference={reference_mm:.2f}mm, "
+        f"rain={total_rain_mm:.1f}mm, effective_rain={effective_rain_mm:.1f}mm, "
+        f"mode={rain_mode}, rain_factor={rain_factor:.2f}, "
+        f"weather_factor={weather_factor:.2f} "
+        f"(dry {weather_factor_dry:.2f})"
     )
 
     return {
-        "actual_sum": actual_sum,
-        "baseline_sum": baseline_sum,
-        "drying_ratio": drying_ratio,
+        "et0_mm": et0_mm,
+        "et0_reference_mm_day": reference_mm,
         "rain_mm": total_rain_mm,
         "effective_rain_mm": effective_rain_mm,
         "rain_factor": rain_factor,
-        "base_factor": base_factor,
+        "demand_mm": demand_mm,
+        "weather_factor": weather_factor,
+        "weather_factor_dry": weather_factor_dry,
     }
 
 
@@ -147,13 +162,17 @@ def _group_pls(group_data):
     return clamp(pls, 0.0, 100.0)
 
 
-def apply_multipliers_to_config(irrig_config, base_factor, drying_ratio, multiplier_max):
+def apply_multipliers_to_config(irrig_config, weather_factor, weather_factor_dry,
+                                multiplier_max):
     """
     Calculate per-group wm values.
 
-    V3 no longer reads kc. The only plant-coupling input is pls, interpreted as
-    a 0-100 percent plant-size/demand slider. Missing or invalid pls defaults
-    to 100, while pls=0 intentionally skips watering for that group.
+    `weather_factor` has forecast rain subtracted; `weather_factor_dry` does not
+    and is used for groups flagged `ignore_rain` (under a roof).
+
+    kc is not read here. The only plant-coupling input is pls, interpreted as a
+    0-100 percent growth-stage slider. Missing or invalid pls defaults to 100,
+    while pls=0 intentionally skips watering for that group.
     """
     wm_results = {}
     wm_updates = {}
@@ -173,8 +192,8 @@ def apply_multipliers_to_config(irrig_config, base_factor, drying_ratio, multipl
             pls = _group_pls(group_data)
             plant_factor = pls / 100.0
             ignore_rain = bool(group_data.get("ignore_rain", False))
-            weather_factor = drying_ratio if ignore_rain else base_factor
-            wm = round(clamp(weather_factor * plant_factor, 0.0, multiplier_max), 2)
+            group_factor = weather_factor_dry if ignore_rain else weather_factor
+            wm = round(clamp(group_factor * plant_factor, 0.0, multiplier_max), 2)
 
             group_name = group_data.get("pn", group_key)
             wm_results[group_name] = wm
@@ -218,11 +237,14 @@ def print_dry_run_report(blocks, factors, wm_results, wm_updates):
         )
 
     print("\n  --- Aggregate factors ---")
-    print(f"  drying_ratio     : {factors['drying_ratio']:.3f}")
+    print(f"  ET0 (24h)        : {factors['et0_mm']:.2f} mm")
+    print(f"  reference        : {factors['et0_reference_mm_day']:.2f} mm/day")
     print(f"  rain_mm          : {factors['rain_mm']:.2f}")
     print(f"  effective_rain   : {factors['effective_rain_mm']:.2f}")
     print(f"  rain_factor      : {factors['rain_factor']:.2f}")
-    print(f"  base_factor      : {factors['base_factor']:.2f}")
+    print(f"  demand           : {factors['demand_mm']:.2f} mm")
+    print(f"  weather_factor   : {factors['weather_factor']:.3f}")
+    print(f"  ... ignoring rain: {factors['weather_factor_dry']:.3f}")
 
     print("\n  --- Per-group wm (would be POSTed) ---")
     if not wm_results:
@@ -260,8 +282,8 @@ def main(dry_run=False):
         irrig_config = load_irrigation_config_http(nodered_url)
         wm_results, wm_updates = apply_multipliers_to_config(
             irrig_config,
-            factors["base_factor"],
-            factors["drying_ratio"],
+            factors["weather_factor"],
+            factors["weather_factor_dry"],
             multiplier_max,
         )
 
@@ -275,13 +297,14 @@ def main(dry_run=False):
 
         try:
             fields = {
-                "base_factor": factors["base_factor"],
-                "drying_ratio": factors["drying_ratio"],
+                "et0_mm": factors["et0_mm"],
+                "et0_reference_mm_day": factors["et0_reference_mm_day"],
+                "demand_mm": factors["demand_mm"],
+                "weather_factor": factors["weather_factor"],
+                "weather_factor_dry": factors["weather_factor_dry"],
                 "rain_factor": factors["rain_factor"],
                 "rain_mm": factors["rain_mm"],
                 "effective_rain_mm": factors["effective_rain_mm"],
-                "actual_sum": factors["actual_sum"],
-                "baseline_sum": factors["baseline_sum"],
             }
             fields.update({f"wm_{name}": wm for name, wm in wm_results.items()})
             publish_to_influxdb(
@@ -290,7 +313,7 @@ def main(dry_run=False):
                     "location": config.get(
                         "forecast_location", config.get("location", "unknown")
                     ),
-                    "model": "v3",
+                    "model": "v4",
                 },
                 fields=fields,
                 config=config,
@@ -316,7 +339,7 @@ def main(dry_run=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="V3 weather multiplier using forecast ET0 ratio"
+        description="V4 weather multiplier from FAO-56 forecast ET0 in mm"
     )
     parser.add_argument(
         "--dry-run",
