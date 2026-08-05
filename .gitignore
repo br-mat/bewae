@@ -14,6 +14,8 @@ code/pi_scripts/evaporation_analysis/
 TODO.md
 
 code/esp_32ard_bewae/*.log
+# Runtime logs written by the Pi scripts (setup_logger runs on import)
+code/pi_scripts/*.log
 code/esp_32ard_bewae/DEAD_CODE.md
 code/esp_32ard_bewae/ISSUES.md
 
