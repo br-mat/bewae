@@ -1,7 +1,7 @@
 # ─────────────────────────────────────────────────────────────────────────────
 # bewae irrigation — Raspberry Pi 5 — /home/homepi/bewae
 # Times are local Pi time (CET/CEST, Europe/Vienna)
-# Uses Heimdall venv: /home/homepi/heimdall/venv
+# Uses the Heimdall venv: /home/homepi/heimdall/venv
 # Last updated: 2026-08-05
 # ─────────────────────────────────────────────────────────────────────────────
 #
@@ -10,20 +10,15 @@
 
 # ── Environment ──────────────────────────────────────────────────────────────
 # Weather forecast - 5 days ahead, 3-hour steps.
-# NOTE: the weather collector repo may already schedule this from its own
-# directory. Check `crontab -l` before enabling this line, or the forecast gets
-# fetched twice every 3 hours.
-#10 */3 * * *  cd /home/homepi/bewae && /home/homepi/heimdall/venv/bin/python3 store_weather_forecast.py >> /home/homepi/bewae/cron.log 2>&1
+# Disabled here: the weather collector schedules this from its own directory.
+# Enabling both would fetch the forecast twice every 3 hours.
+#10 */3 * * *       cd /home/homepi/bewae && /home/homepi/heimdall/venv/bin/python3 store_weather_forecast.py >> /home/homepi/bewae/cron.log 2>&1
 
-# ── Irrigation ───────────────────────────────────────────────────────────────
-# One daily job, before the earliest watering hour (08:00).
-#
-# Both scripts run in a single sequential command on purpose:
-#   - check_soil_moisture must run AFTER calculate_weather_multiplier, or its
-#     wm=0 wet-soil veto is overwritten by the multiplier a moment later. Two
-#     cron lines minutes apart only assume that ordering; this guarantees it.
-#   - `;` not `&&` so the wet-soil veto still applies if the multiplier failed
-#     and left a stale wm behind.
-#   - flock -n stops a hung or slow run from overlapping the next day's, and
-#     exits quietly rather than queueing.
-0 6 * * *  cd /home/homepi/bewae && flock -n /tmp/bewae-irrigation.lock -c '/home/homepi/heimdall/venv/bin/python3 calculate_weather_multiplier.py; /home/homepi/heimdall/venv/bin/python3 check_soil_moisture.py' >> /home/homepi/bewae/cron.log 2>&1
+# ── Irrigation (daily, before the 08:00 watering window) ─────────────────────
+# Weather multiplier - one 24h FAO-56 ET0 figure, posted to Node-RED as wm.
+# flock -n: skip rather than queue if a previous run is somehow still going.
+0 6 * * *           cd /home/homepi/bewae && flock -n /tmp/bewae-irrigation.lock -c '/home/homepi/heimdall/venv/bin/python3 calculate_weather_multiplier.py' >> /home/homepi/bewae/cron.log 2>&1
+
+# Soil moisture override - must run AFTER the multiplier, or its wm=0 wet-soil
+# veto gets overwritten. flock -w 240 waits for the lock instead of racing it.
+5 6 * * *           cd /home/homepi/bewae && flock -w 240 /tmp/bewae-irrigation.lock -c '/home/homepi/heimdall/venv/bin/python3 check_soil_moisture.py' >> /home/homepi/bewae/cron.log 2>&1
