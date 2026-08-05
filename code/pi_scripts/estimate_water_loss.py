@@ -1,35 +1,38 @@
-# estimate_water_loss.py V3
+# estimate_water_loss.py V4
 # by br-mat (c) 2024/2026, no waranty
 #
+# V4 changes vs V3:
+#   - reference_et0() now delegates to fao56.et0_hourly(), the standardised
+#     FAO-56 Eq. 53 implementation. The previous local formula omitted the
+#     surface-resistance term, the latent-heat conversion and the soil heat
+#     flux, and used a clear-sky radiation constant roughly 4x too small, so
+#     wind dominated a term it should be a minority of.
+#   - UNIT CHANGE: reference_et0() returns mm/hour instead of the previous
+#     undefined "raw model units". The helpers below that scale it by area and
+#     scaling_f therefore changed magnitude too; they are diagnostic only and
+#     nothing in the irrigation pipeline consumes them.
+#   - The local solar-geometry and radiation-proxy helpers were removed; the
+#     equivalents now live in fao56.py.
+#
 # V3 changes vs V2:
-#   - Day/night radiation gate via solar elevation. At night Rn becomes a
-#     small negative value, allowing the model to depict dew formation and
-#     collapsing the spurious nighttime evap floor.
 #   - Plant size: 1-6 integer mapped to a canopy/pot area ratio
 #     (canopy_ratio_from_size). The previous dual-source split is dropped
 #     because it produced negative bare-soil areas when plant_area > soil_area.
-#   - transpiration_rate now uses single-coefficient FAO-56:
+#   - transpiration_rate uses single-coefficient FAO-56:
 #         T = kc * canopy_ratio * ET0 * soil_area
-#   - reference_et0() exposed for callers that want the bare Penman-Monteith
-#     value without area or scaling.
 
 import logging
-import math
 import os
 import json
-import datetime
-from datetime import timezone
 
-# --- physical constants ---
-cp = 1.013                      # specific heat of air, MJ/kg/°C
-gamma = 0.066                   # psychrometric constant, kPa/°C
-CLEAR_SKY_RADIATION = 0.8       # MJ/m²/hour, peak clear-sky solar proxy
-LONGWAVE_NIGHT_LOSS = 0.08      # MJ/m²/hour, net radiative cooling toward sky at night
+from fao56 import et0_hourly
 
 # --- defaults (override per call / from config) ---
 soil_area = 0.0314              # m², ~20 cm pot footprint
 DEFAULT_SIZE = 3                # 1-6 plant size index (see canopy_ratio_from_size)
 DEFAULT_KC = 0.5                # FAO crop coefficient — initial-stage / per unit canopy
+DEFAULT_ELEVATION_M = 0.0       # site elevation; raises clear-sky radiation (Eq. 37)
+DEFAULT_WIND_HEIGHT_M = 10.0    # OpenWeatherMap reports wind at 10 m
 
 DEFAULT_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
@@ -44,54 +47,17 @@ def canopy_ratio_from_size(size):
     return 0.5 + (s - 1) * 0.7
 
 
-def solar_elevation_deg(lat_deg, lon_deg, when_utc):
-    """Approximate solar elevation angle in degrees for a UTC datetime.
+def reference_et0(wind_ms, temp, humidity, pressure, cloud_cover, when_utc,
+                  lat_deg, lon_deg, elevation_m=DEFAULT_ELEVATION_M,
+                  wind_height_m=DEFAULT_WIND_HEIGHT_M):
+    """FAO-56 hourly reference evapotranspiration, mm per hour.
 
-    Cooper's declination + simplified equation of time. Sub-degree accuracy
-    near the horizon, which is all the day/night gate cares about.
+    Thin wrapper over fao56.et0_hourly() so existing call sites keep working.
+    `pressure` is kPa, `when_utc` the midpoint of the hour.
     """
-    if when_utc.tzinfo is not None:
-        when_utc = when_utc.astimezone(timezone.utc).replace(tzinfo=None)
-
-    n = when_utc.timetuple().tm_yday
-    decl = 23.45 * math.sin(math.radians(360.0 * (284 + n) / 365.0))
-    B = math.radians(360.0 * (n - 81) / 365.0)
-    eot_min = 9.87 * math.sin(2 * B) - 7.53 * math.cos(B) - 1.5 * math.sin(B)
-    solar_hour = when_utc.hour + when_utc.minute / 60.0 + lon_deg / 15.0 + eot_min / 60.0
-    H = math.radians(15.0 * (solar_hour - 12.0))
-    lat = math.radians(lat_deg)
-    d = math.radians(decl)
-    sin_elev = math.sin(lat) * math.sin(d) + math.cos(lat) * math.cos(d) * math.cos(H)
-    return math.degrees(math.asin(max(-1.0, min(1.0, sin_elev))))
-
-
-def estimate_radiation(cloud_cover_pct, when_utc, lat_deg, lon_deg):
-    """Net radiation proxy in MJ/m²/hour.
-
-    Day:   solar input scaled by sin(elevation) and reduced by clouds.
-    Night: small negative Rn (longwave cooling), suppressed by clouds.
-    """
-    elev = solar_elevation_deg(lat_deg, lon_deg, when_utc)
-    cloud = cloud_cover_pct / 100.0
-    if elev <= 0:
-        return -LONGWAVE_NIGHT_LOSS * (1.0 - 0.7 * cloud)
-    return CLEAR_SKY_RADIATION * math.sin(math.radians(elev)) * (1.0 - 0.75 * cloud)
-
-
-def reference_et0(wind_ms, temp, humidity, pressure, cloud_cover, when_utc, lat_deg, lon_deg):
-    """Penman-Monteith reference ET in raw model units per m² per hour.
-
-    pressure: kPa
-    """
-    wind_ms = max(wind_ms, 0.1)
-    e_s_term = math.exp(17.27 * temp / (temp + 237.3))
-    delta = 4098 * (0.6108 * e_s_term) / ((temp + 237.3) ** 2)
-    Rn = estimate_radiation(cloud_cover, when_utc, lat_deg, lon_deg)
-    rho_a = pressure / (0.287 * (temp + 273.15))
-    es = 0.6108 * e_s_term
-    ea = humidity * es / 100.0
-    ra = 208 / wind_ms
-    return (delta * Rn + rho_a * cp * (es - ea) / ra) / (delta + gamma)
+    return et0_hourly(temp, humidity, wind_ms, pressure, cloud_cover, when_utc,
+                      lat_deg, lon_deg, elevation_m=elevation_m,
+                      wind_height_m=wind_height_m)["et0"]
 
 
 def soil_evaporation_rate(wind_ms, temp, humidity, pressure, cloud_cover, area,
