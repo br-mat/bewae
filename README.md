@@ -1,191 +1,147 @@
-# bewae — Automated Irrigation System v3.3
+# bewae
 
-> Sensor-controlled balcony irrigation using ESP32 & Raspberry Pi. *(v3.3 — work in progress)*
+Irrigation controller for a balcony garden. An ESP32 runs pumps and solenoid valves on hourly schedules for each zone and records sensor readings. A Raspberry Pi hosts the configuration page (Node-RED) and the database (InfluxDB). It can also run jobs that adjust each day's watering from a weather forecast and soil-moisture readings.
 
----
+**Status:** work in progress. The Board 5v5 outputs, the RTC and the sensors have not yet been bench-tested with the current firmware. See [roadmap.md](roadmap.md).
 
-## Overview
-
-bewae automates the watering of balcony plants based on configurable schedules. An ESP32 reads soil moisture, temperature, humidity, pressure, and light data, stores it in InfluxDB on a Raspberry Pi, and controls irrigation valves and pumps via a shift register. The system is configured through a web interface served by Node-RED and can run standalone if no network is available.
-
-**Key features:**
-
-- Schedule-based irrigation with per-group timing control
-- Sensor data storage and visualization (InfluxDB 2.0 + Grafana)
-- Web-based configuration via Node-RED — no re-flashing required
-- Solar-powered operation (optional)
-- Remote monitoring via VPN (e.g. PiVPN)
-
----
-
-## System Diagram
-
-| System Setup | Solar Setup |
-| :-----------: | :-----------: |
-| ![System diagram](docs/pictures/SystemdiagrammV3_3.png) | ![Solar diagram](docs/pictures/systemdiagramSolar.png) |
-
----
-
-## Repository Structure
+## How it works
 
 ```text
-bewae/
-├── code/esp_32ard_bewae/         # ESP32 firmware (PlatformIO)
-│   ├── src/                      # Main source files
-│   ├── lib/LogFire/              # LogFire logging library (local copy)
-│   └── data/                     # Filesystem configs (SPIFFS)
-├── code/pi_scripts/              # Raspberry Pi Python scripts
-│   ├── calculate_weather_multiplier.py
-│   ├── check_soil_moisture.py
-│   ├── weather_utils.py          # Shared library
-│   ├── config.template.json
-│   └── bewae.cron.template
-├── node-red-flows/               # Node-RED flows for Raspberry Pi
-│   └── bewaeConfigPageFlow.json  # Web config page (active)
-├── fzz-layout/                   # PCB designs (Fritzing + Gerber)
-└── docs/                         # Documentation & images
+Browser ── edit ──▶ Node-RED ◀── wm, daily ── Pi jobs ◀── OpenWeatherMap
+                       │                       ▲   │
+                config │                 reads │   │ forecast
+             each wake ▼                       │   ▼
+                     ESP32 ── readings ──▶   InfluxDB
 ```
 
----
+- **Web page (Node-RED):** zones, schedules and sensors are edited here and stored per device.
+- **ESP32:** wakes about every 10 minutes and fetches its configuration. It then waters the zones that are due and sends sensor readings and watering times to InfluxDB.
+- **Pi jobs (optional):** store a weather forecast, and each morning calculate an adjustment factor `wm` for every zone.
+
+## How watering is decided
+
+**Zones and outputs.** A zone is a set of output channels that switch on together, usually its valve plus the shared pump. The channel numbers are logical. Each board maps them to its own driver pins ([output channels](MANUAL_CONFIGURATION.md#virtual-pins-vpins)).
+
+**Schedule and base time.** Each zone has a list of hours and a base time in seconds. Set the base time to what the zone needs on an average warm day, for its pot size and outlet flow. A scheduled run lasts `base time × wm`. Without the Pi jobs, `wm` is 1.0.
+
+**Weather adjustment.** At 06:00 a Pi job estimates how much water the plants will lose over the next 24 hours. It calculates the reference evapotranspiration (ET0) from the forecast temperature, humidity, wind and cloud cover, using the standard [FAO-56](https://www.fao.org/4/x0490e/x0490e00.htm) method. ET0 is the evaporation plus transpiration of a reference grass surface, in mm per day. The job subtracts the forecast rain, weighted by its probability, and divides the result by the ET0 that the base time is set for (`et0_reference_mm_day`, default 4.6 mm). The result is scaled per zone by `pls` (100 % = full) and limited to 0–2.0.
+
+Example for a zone with a 60 s base time and `pls` 100:
+
+| Next 24 h | ET0 | Rain | `wm` | Run |
+| --- | --- | --- | --- | --- |
+| Hot and dry | 6.9 mm | 0 mm | 1.5 | 90 s |
+| Average | 4.6 mm | 0 mm | 1.0 | 60 s |
+| Cool and cloudy | 2.3 mm | 0 mm | 0.5 | 30 s |
+| Rainy | 2.0 mm | 6 mm | 0 | 0 s |
+
+Zones marked `ignore_rain`, for example under a roof, skip the rain deduction. If the forecast is missing or incomplete, the job sets `wm` to 1.0. The calculation and all settings are described in [code/pi_scripts/Readme.md](code/pi_scripts/Readme.md).
+
+**Soil-moisture check.** A zone can be linked to a soil-moisture sensor. At 06:05 a second job reads that sensor's last three readings from the past 24 hours. It drops readings outside 0–100 % and sudden jumps. If at least two of the remaining readings are above the wet threshold (75 % by default), it sets the zone's `wm` to 0 for the day.
+
+**Pulses and pauses.** An output stays on for at most 50 s at a time. Every output of the zone must then be off for at least 50 s before the next pulse, which keeps the solenoids and drivers from overheating. A 120 s run is therefore delivered as 50 + 50 + 20 s and takes at least 220 s. Only one pulse runs at a time, and a zone can be owed at most 300 s. The remaining time is saved before each pulse, so watering resumes after a reset.
+
+**Changes apply at the next wake.** Between wakes the ESP32 is in light sleep with Wi-Fi off, so the Pi cannot reach it. The device fetches its configuration when it wakes. Edits on the web page, manual watering requests and new `wm` values therefore take effect at the next wake. Scheduled runs start the same way: a zone scheduled for 08:00 runs at the first wake after 08:00, normally within 10 minutes.
+
+**Without the Pi.** The ESP32 keeps running on the configuration cached in its flash memory (SPIFFS). Schedules continue as long as it has a valid time, either from the DS3231 RTC or from the last NTP sync while it stays powered. Each zone keeps its last `wm`, so a zone that the soil check set to 0 stays off until the Pi is back. Manual watering and data logging need the Pi.
 
 ## Hardware
 
-| Component | Details |
-|---|---|
-| Microcontroller | ESP32 (WROOM) |
-| Single-board computer | Raspberry Pi 4B (64-bit OS) |
-| Sensors | BME280 (temp/humidity/pressure), DS18B20 (soil temp), capacitive soil moisture, LDR |
-| Actuators | Up to 10× 12V valves, 1–2× 12V pumps via shift register (74HC595) |
-| Power | 20W 12V solar panel, 12Ah lead-acid battery, solar charge controller |
+| Part | Role |
+| --- | --- |
+| ESP32 (WROOM) | Runs the firmware. |
+| Board 5v5 | Default PCB. 16 shift-register output channels for valve and pump drivers, I²C for a DS3231 RTC and a BME280, 1-Wire for a DS18B20, analog inputs for soil-moisture sensors. |
+| Valves and pumps | 12 V solenoid valves and pumps, switched by drivers on the output channels. |
+| Sensors (optional) | BME280 (air temperature, humidity, pressure), DS18B20 (soil temperature), capacitive soil-moisture sensors (analog). |
+| Raspberry Pi | Node-RED, InfluxDB 2.x and the Python jobs, on the same LAN as the ESP32. |
+| Power | The author's installation runs on a 12 V lead-acid battery charged by a solar panel ([diagram](docs/pictures/systemdiagramSolar.png)). |
 
-The current supported PCB is **Board 5** (`bewae3_3_board5v5_final.fzz`) — compact main board with onboard I2C + 1-Wire, 2× 5V / 2× 3V sensor slots, LDR, and up to 8 valve/pump outputs expandable via shift register. Gerber files for manufacturing are included in `fzz-layout/`.
+<img src="docs/pictures/SystemdiagrammV3_3.png" alt="System layout: ESP32, sensors, output drivers and Raspberry Pi" width="560">
 
-For a plain ESP32 DevKit with external drivers, see the [custom board profile](docs/custom-board-profile.md) for one pump, three valves, and an optional moisture sensor.
+| Hardware | PlatformIO environment |
+| --- | --- |
+| Board 5v5 | `esp32doit-devkit-v1` (default) |
+| ESP32 DevKit wired directly to drivers (one pump, three valves) | `esp32doit-devkit-v1-gpio`, see [custom board profile](docs/custom-board-profile.md) |
+| Board 1v3838 (legacy) | `esp32doit-devkit-v1-board1` |
 
----
+The `-wifibench` and `-offline` environments are bench builds with a simulated clock ([testing](docs/testing.md#esp32-bench)). PCB designs and Gerber files are in [fzz-layout/](fzz-layout/README.md).
+
+## Repository layout
+
+```text
+code/esp_32ard_bewae/  ESP32 firmware (PlatformIO), board profiles, SPIFFS sample files in data/
+code/pi_scripts/       Pi jobs: forecast collector, weather adjustment, soil-moisture check
+node-red-flows/        Node-RED flow, web page source, API tests, local demo
+fzz-layout/            Fritzing PCB designs and Gerber files
+docs/                  Testing, custom board profile, diagrams and photos
+scripts/test.py        Runs the local test suites
+```
 
 ## Setup
 
-### Prerequisites
+You need PlatformIO and a Raspberry Pi with Node-RED. InfluxDB 2.x is needed for data logging and the Pi jobs. The weather adjustment also needs Python 3 and an OpenWeatherMap API key.
 
-- Visual Studio Code with the [PlatformIO IDE](https://platformio.org/) extension
-- Raspberry Pi running a 64-bit OS with:
-  - [Node-RED](https://nodered.org/docs/getting-started/raspberrypi)
-  - [InfluxDB 2.0](https://docs.influxdata.com/influxdb/v2/install/?t=Raspberry+Pi)
+### 1. Node-RED
 
----
+1. Import [bewaeConfigPageFlow.json](node-red-flows/bewaeConfigPageFlow.json) and deploy it. The configuration is stored at `/data/bewae/full-config.json`. Mount that directory persistently when Node-RED runs in Docker.
+2. Open `http://<pi-address>:1880/bewae-working` and add a device. Its name must match the `DEVICE_NAME` you set in the firmware. New devices start with every switch off.
 
-### 1. ESP32 Firmware
+The HTTP API has no authentication, so keep it on a trusted LAN. See [node-red-flows/Readme.md](node-red-flows/Readme.md) for the API and optional remote logging.
 
-1. Open `code/esp_32ard_bewae/` in VS Code with PlatformIO.
-2. Copy `src/connection.template.h` to `src/connection.h` for a new installation. Set your Wi-Fi credentials, Raspberry Pi IP, InfluxDB token, and NTP server.
-3. In `src/config.h`, select the hardware class matching your PCB:
+### 2. InfluxDB (optional)
 
-   ```cpp
-   #define HW_BOARD Helper_config1_Board5v5
-   ```
+Create a bucket and a write token for the firmware. Without InfluxDB, add `-D PUBDATA=false` to the build flags. This turns off sensor reads and all data logging.
 
-4. Build and upload the firmware via the PlatformIO toolbar (arrow icon).
-5. Upload the filesystem: PlatformIO → **Upload Filesystem Image** (uploads `data/` to SPIFFS).
+### 3. ESP32 firmware
 
-> If no network is available, the firmware still runs using locally stored config. Time must be set manually via `Helper::set_time()`.
+In `code/esp_32ard_bewae/`, copy `src/connection.template.h` to `src/connection.h`, which is gitignored. Set the Wi-Fi credentials, the Pi address (`SERVER`), the NTP server, `DEVICE_NAME` and the InfluxDB settings. Then build and upload:
 
----
-
-### 2. Raspberry Pi — InfluxDB 2.0
-
-1. Visit `http://localhost:8086` and complete initial setup (user, org, bucket).
-2. Generate an API token: **Load Data → API Tokens → Generate API Token → Custom** (Write permission).
-3. Enter the token and org in `src/connection.h`.
-
----
-
-### 3. Raspberry Pi — Node-RED
-
-Node-RED runs in Docker. The config file is stored at `/data/bewae/full-config.json` inside the container.
-
-1. Access Node-RED at `http://<Pi-IP>:1880`.
-2. Import [`node-red-flows/bewaeConfigPageFlow.json`](node-red-flows/bewaeConfigPageFlow.json) via the Node-RED menu → **Import**.
-3. Deploy the flow.
-
-> See [`node-red-flows/Readme.md`](node-red-flows/Readme.md) for API endpoint details and security assumptions.
-
----
-
-### 4. Raspberry Pi — Pi scripts
-
-The Python scripts in `code/pi_scripts/` collect forecast data, compute weather-based watering multipliers, and check soil moisture. They POST results to Node-RED, which updates the config.
-
-1. Copy the scripts to the Pi.
-2. Copy `config.template.json` to `config.json`, then set InfluxDB credentials, OpenWeatherMap API key, forecast bucket access, location, and Node-RED URL.
-3. Use `bewae.cron.template` to set up jobs for `store_weather_forecast.py`, `calculate_weather_multiplier.py`, and `check_soil_moisture.py`.
-
-The current Pi-side bucket split is `environment_forecast` for future
-OpenWeatherMap forecast rows and `bewae` for irrigation/control diagnostics.
-The Python scripts use local file/console logging only; external Heimdall or
-LogFire integration is intentionally kept outside this project.
-
-> See [`code/pi_scripts/Readme.md`](code/pi_scripts/Readme.md) for full config field reference and example crontab entries.
-
----
-
-## Web Configuration
-
-The web config page is the primary way to configure the system without touching any code or files directly.
-
-**URL:**
-```
-http://<Pi-IP>:1880/bewae-working
+```sh
+pio run -e esp32doit-devkit-v1 -t upload
+pio run -e esp32doit-devkit-v1 -t uploadfs
+pio device monitor -b 9600
 ```
 
-The page is served by Node-RED and communicates with the ESP32 via HTTP. Changes made on the web page are saved to `full-config.json` on the Pi; the ESP32 fetches updates automatically on the next wake cycle.
+`uploadfs` replaces the cached configuration with the sample files in `data/`. These are bench fixtures: they turn every switch on and define two test zones. The first sync with the device from step 1 replaces them. Keep pumps and valves disconnected until the output channels are checked ([bench checks](docs/testing.md#esp32-bench)).
 
-### What you can configure
+### 4. Pi jobs (optional)
 
-**Irrigation groups** — each group controls one or more valves/pumps:
-- Plant name and active state
-- Which output pins (vpins) open which valves
-- Water duration (seconds per cycle)
-- Watering schedule — a 24-bit timetable where each bit represents one hour of the day
+On the Pi, copy [config.template.json](code/pi_scripts/config.template.json) to `config.json`, then fill in the InfluxDB, OpenWeatherMap, location and Node-RED settings. Install `requests` and `influxdb-client`, and add the jobs from [bewae.cron.template](code/pi_scripts/bewae.cron.template) to the crontab.
 
-**Sensors** — each sensor entry defines a measurement point:
-- Sensor name, measurement field, and mode (see [MANUAL_CONFIGURATION.md](MANUAL_CONFIGURATION.md) for all modes)
-- Optional calibration: percentage range (`hl`/`ll` — raw values mapped to 0–100%)
+### 5. Enable
 
-**System switches** — enable or disable subsystems:
+On the web page, add zones and turn on the switches:
 
-- `main` — master on/off
-- `irig` — irrigation system enable
-- `mssr` — measurement/datalogging enable
+- **Master** turns watering and measurements on or off. The device keeps syncing while it is off.
+- **Irrigation** allows scheduled and manual watering.
+- **Datalogging** turns on sensor readings.
 
-**Water Now** queues a one-time request for an active group. The ESP32 picks it up on a wake when both the master and irrigation switches are enabled. Cancel a pending request from the same page before the device claims it.
+**Manual watering** queues a single run of 1–300 s for a zone, which starts at the next wake. You can cancel it until the device has picked it up.
 
-### How the config sync works
+![Irrigation section with sample zones](docs/pictures/demo-irrigation.png)
 
-```
-Web page  →  Node-RED saves full-config.json on Pi (Docker volume)
-Pi scripts →  POST wm updates to Node-RED (/bewae/update-wm)
-ESP32      →  polls Pi via HTTP GET on each wake cycle, including while master is off
-           →  updates local SPIFFS copy
-           →  runs irrigation and sensing based on current config
+## Testing
+
+```sh
+python scripts/test.py
 ```
 
----
+This runs the Node-RED API and web page tests, the Pi adjustment tests, and a host build of the board output mappings. It needs Python 3 with `requests` and `influxdb-client`, Node.js 22 or later, and a C++17 compiler. No devices or services are needed. [docs/testing.md](docs/testing.md) also covers a local demo of the web page and a bench checklist for the ESP32.
 
-## Images
+## Documentation
 
-| V3 (Summer) | V3 (Box) | Main PCB |
-| :-----------: | :-----------: | :-----------: |
-| ![V3 Summer](docs/pictures/bewaeV3%28Sommer%29.jpg) | ![V3 Box](docs/pictures/bewaeV3%28Box%29.jpg) | ![Main PCB](docs/pictures/MainPCB.jpg) |
+| Document | Contents |
+| --- | --- |
+| [MANUAL_CONFIGURATION.md](MANUAL_CONFIGURATION.md) | Config files and fields, sensor modes and calibration, output channels, firmware constants |
+| [code/pi_scripts/Readme.md](code/pi_scripts/Readme.md) | Pi jobs, `config.json` fields, adjustment formula |
+| [node-red-flows/Readme.md](node-red-flows/Readme.md) | Flow setup, HTTP API, remote logging (LogFire) |
+| [fzz-layout/README.md](fzz-layout/README.md) | PCB designs and wiring |
+| [docs/custom-board-profile.md](docs/custom-board-profile.md) | ESP32 DevKit wired directly to drivers |
+| [docs/testing.md](docs/testing.md) | Test suite, web page demo, bench checks |
+| [roadmap.md](roadmap.md) | Open work |
 
----
+## Background
 
-## Configuration Reference
+The project started as a way to keep balcony plants watered during several weeks away, using a drip kit, hoses and a pump. It was then extended from a plain timer to watering based on schedules, sensors and the weather.
 
-For a detailed reference of the JSON config format — irrigation groups, sensor modes, switch fields, and SPIFFS file layout — see [MANUAL_CONFIGURATION.md](MANUAL_CONFIGURATION.md).
-
----
-
-## Roadmap
-
-See [roadmap.md](roadmap.md)
+<img src="docs/pictures/bewaeV3%28Sommer%29.jpg" alt="Balcony installation, summer" width="480">
