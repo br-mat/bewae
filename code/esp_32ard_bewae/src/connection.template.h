@@ -39,6 +39,9 @@
     #define NODERED_PORT 1880
     #endif
 
+  // Optional HTTP debug logs to the LogFire flow on SERVER:NODERED_PORT.
+  // #define BEWAE_LOGFIRE_HTTP 1
+
   // NTP
     #ifndef NTP_Server
     #define NTP_Server "at.pool.ntp.org"

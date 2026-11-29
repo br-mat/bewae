@@ -141,12 +141,8 @@
 #define max_groups 32
 #endif
 
-// Longest a single LogFire POST may block the main loop. The library default is
-// 1000 ms, and an endpoint that never answers therefore costs a full second per
-// log line (~34 s of a 46 s wake, measured 2026-07-29). Logging must never
-// dominate a wake cycle: a dropped log line is cheap, a stalled irrigation loop
-// is not. The real fix is server side — see the LogFire repo issue about the
-// missing http-response node on /log. ==> MILLISECOND
+// Timeout in milliseconds for each LogFire HTTP connect or read when enabled.
+// A reused connection can trigger a reconnect and a second attempt.
 #ifndef LOGFIRE_TIMEOUT_MS
 #define LOGFIRE_TIMEOUT_MS 250
 #endif

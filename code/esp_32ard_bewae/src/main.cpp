@@ -100,11 +100,9 @@ void setup() {
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   Serial.begin(9600);
   delay(1);
-  // Init LogFire early with Serial-only — HTTP enabled after WiFi connects
-  LogFire.begin(DEVICE_NAME, "0.0.0.0");
+  // Keep serial logs available from boot, including in builds with HTTP logging.
   LogFire.mirrorSerial(true);
   LogFire.localOnly(true);
-  LogFire.setTimeout(LOGFIRE_TIMEOUT_MS); // never let a slow log endpoint stall the loop
   LogFire.log("setup start", 1);
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -143,9 +141,11 @@ void setup() {
   services.wakeModemSleep();
   delay(1);
   struct tm local = services.readTimeNTP();
-  // Switch LogFire to HTTP now that WiFi is up.
+#if defined(BEWAE_LOGFIRE_HTTP) && BEWAE_LOGFIRE_HTTP
+  LogFire.begin(DEVICE_NAME, SERVER, NODERED_PORT);
+  LogFire.setTimeout(LOGFIRE_TIMEOUT_MS);
   LogFire.localOnly(false);
-  LogFire.begin(DEVICE_NAME, SERVER);
+#endif
 
   if (services.verifyTM(local)) {
     LogFire.log("NTP synced", 1);
