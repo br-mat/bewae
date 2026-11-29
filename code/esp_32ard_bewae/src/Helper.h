@@ -28,7 +28,6 @@
 #include <config.h>
 #include <ArduinoJson.h>
 #include <SPIFFS.h>
-#include <connection.h>
 #include <Crypto.h>
 #include "time.h"
 
@@ -41,11 +40,11 @@ public:
     // copy string from dest to src
     void copy(int* src, int* dst, int len);
     // Convert normal decimal numbers to binary coded decimal 
-    byte dec_bcd(byte val);
+    uint8_t dec_bcd(uint8_t val);
     // Convert binary coded decimal to normal decimal numbers 
-    byte bcd_dec(byte val);
+    uint8_t bcd_dec(uint8_t val);
     // set Time on RTC module (old)
-    void set_time(byte second, byte minute, byte hour, byte dayOfWeek, byte dayOfMonth, byte month, byte year);
+    void set_time(uint8_t second, uint8_t minute, uint8_t hour, uint8_t dayOfWeek, uint8_t dayOfMonth, uint8_t month, uint8_t year);
     // set time on RTC Module
     bool setTime(struct tm timeinfo);
     // read Time procedure testing (new)
@@ -70,6 +69,8 @@ public:
     DynamicJsonDocument readConfigFile(const char path[PATH_LENGTH]);
     // Saves the values of the member variables to the config file
     bool writeConfigFile(DynamicJsonDocument jsonDoc, const char path[PATH_LENGTH]);
+    DynamicJsonDocument readRuntimeConfig();
+    bool writeRuntimeConfig(const DynamicJsonDocument& jsonDoc);
     // send data to influxdb, return true when everything is ok
     bool pubInfluxData(InfluxDBClient* influx_client, String sensor_name, String field_name, float value);
     // blink onboard led for visual signals
@@ -79,7 +80,7 @@ public:
     // HTTP GET request to the a configured server retrieving JSON config data
     DynamicJsonDocument getJSONConfig(const char* server, int serverPort, const char* serverPath);
     // HTTP POST JSON payload to server, returns true on HTTP 200
-    bool postJSON(const char* server, int serverPort, const char* serverPath, const String& payload);
+    bool postJSON(const char* server, int serverPort, const char* serverPath, const String& payload, String& response);
     // This function calculates the SHA-256 hash of the input content and returns the hash as a hexadecimal string.
     String sha256(String content);
     // This function verifies the integrity of received JSON data by comparing its checksum with a calculated checksum.
@@ -108,6 +109,7 @@ public:
     virtual void shiftvalue8b(uint8_t val, bool invert = false);
     // set shift register with more bits (32 bit)
     virtual void shiftvalue(uint32_t val, uint8_t numBits, bool invert = false);
+    static constexpr uint8_t outputWidth = 0;
     // prepare low power mode (currently without light or deepsleep)
     virtual void system_sleep();
     // dummy function
@@ -132,6 +134,7 @@ class Helper_config1_main : public HelperBase{
 // Hardware configuration 1 (Board 1) alternative
 class Helper_config1_Board1v3838 : public HelperBase{
 public:
+    static constexpr uint8_t outputWidth = 16;
     // set shift register to value (8 bit)
     void shiftvalue8b(uint8_t val, bool invert = false) override;
     // set shift register with more bits (32 bit)
@@ -178,6 +181,7 @@ private:
 // Hardware configuration 2 (Board 5)
 class Helper_config1_Board5v5 : public HelperBase{
 public:
+    static constexpr uint8_t outputWidth = 16;
     // set shift register to value (8 bit)
     void shiftvalue8b(uint8_t val, bool invert = false) override;
     // set shift register with more bits (32 bit)

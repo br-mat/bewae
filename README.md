@@ -76,7 +76,7 @@ The current supported PCB is **Board 5** (`bewae3_3_board5v5_final.fzz`) — com
 ### 1. ESP32 Firmware
 
 1. Open `code/esp_32ard_bewae/` in VS Code with PlatformIO.
-2. Edit `src/connection.h` — set your Wi-Fi credentials, Raspberry Pi IP, InfluxDB token, and NTP server.
+2. Copy `src/connection.template.h` to `src/connection.h` for a new installation. Set your Wi-Fi credentials, Raspberry Pi IP, InfluxDB token, and NTP server.
 3. In `src/config.h`, select the hardware class matching your PCB:
 
    ```cpp
@@ -156,12 +156,14 @@ The page is served by Node-RED and communicates with the ESP32 via HTTP. Changes
 - `irig` — irrigation system enable
 - `mssr` — measurement/datalogging enable
 
+**Water Now** queues a one-time request for an active group. The ESP32 picks it up on a wake when both the master and irrigation switches are enabled. Cancel a pending request from the same page before the device claims it.
+
 ### How the config sync works
 
 ```
 Web page  →  Node-RED saves full-config.json on Pi (Docker volume)
 Pi scripts →  POST wm updates to Node-RED (/bewae/update-wm)
-ESP32      →  polls Pi via HTTP GET on each wake cycle
+ESP32      →  polls Pi via HTTP GET on each wake cycle, including while master is off
            →  updates local SPIFFS copy
            →  runs irrigation and sensing based on current config
 ```

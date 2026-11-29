@@ -585,6 +585,13 @@
             <input type="text" id="dn">
           </div>
           <div class="field">
+            <label>Master Switch</label>
+            <label class="toggle">
+              <input type="checkbox" id="main">
+              <span class="track"></span>
+            </label>
+          </div>
+          <div class="field">
             <label>Datalogging</label>
             <label class="toggle">
               <input type="checkbox" id="mssr">
@@ -609,7 +616,7 @@
     <div id="waternow" class="section">
       <div class="card">
         <h2>Water Now</h2>
-        <p class="hint" style="margin-bottom:14px;">Queue a manual override. Fires on next device sync (~10 min).</p>
+        <p class="hint" style="margin-bottom:14px;">Queue manual watering for the next device wake with irrigation enabled.</p>
         <div id="overrideList"></div>
       </div>
     </div>
@@ -626,8 +633,11 @@
 
 var API_GET  = '/bewae/get-backendconfig-full';
 var API_SAVE = '/bewae/save-backendconfig-full';
+var API_QUEUE = '/bewae/queue-override';
+var API_CANCEL = '/bewae/cancel-override';
 var PI_FIELDS = ['wm'];
 var configData = null;
+var pendingMutation = Promise.resolve();
 
 /* ── Column definitions ────────────────────────────────────── */
 
@@ -717,11 +727,13 @@ function debounce(id, fn, ms) {
 
 /* ── Toast ─────────────────────────────────────────────────── */
 
+var toastTimer;
 function toast(msg, isErr) {
   var el = document.getElementById('toast');
   el.textContent = msg;
   el.className = 'toast show ' + (isErr ? 'err' : 'ok');
-  setTimeout(function() { el.className = 'toast'; }, 2500);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(function() { el.className = 'toast'; }, 2500);
 }
 
 /* ── API ───────────────────────────────────────────────────── */
@@ -729,27 +741,49 @@ function toast(msg, isErr) {
 function fetchConfig() {
   return fetch(API_GET)
     .then(function(r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-    .then(function(d) { configData = d; })
-    .catch(function(e) { console.error('Fetch:', e); toast('Failed to load config', true); });
+    .then(function(d) { configData = d; });
 }
 
-function saveConfig() {
-  var payload = JSON.parse(JSON.stringify(configData));
-  for (var dn in payload) {
-    var pc = payload[dn] && payload[dn].plantConfig;
-    if (!pc) continue;
-    for (var gk in pc) {
-      if (!pc[gk]) continue;
-      for (var i = 0; i < PI_FIELDS.length; i++) delete pc[gk][PI_FIELDS[i]];
-    }
-  }
-  return fetch(API_SAVE, {
+function postConfig(url, payload) {
+  return fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
   })
-  .then(function(r) { if (!r.ok) throw new Error(r.status); toast('Saved'); })
-  .catch(function(e) { console.error('Save:', e); toast('Save failed', true); });
+  .then(function(r) { if (!r.ok) throw new Error(r.status); return r.json(); });
+}
+
+function changeConfig(action, errorMessage) {
+  pendingMutation = pendingMutation.then(action).catch(function(error) {
+    console.error(errorMessage, error);
+    toast(errorMessage, true);
+    return fetchConfig().catch(console.error).then(function() {
+      populateDevices();
+      refresh();
+    });
+  });
+  return pendingMutation;
+}
+
+function saveConfig(edit, successMessage, afterSave) {
+  return changeConfig(function() {
+    var payload = JSON.parse(JSON.stringify(configData));
+    edit(payload);
+    Object.keys(payload).forEach(function(dn) {
+      delete payload[dn].overrideConfig;
+      var pc = payload[dn].plantConfig || {};
+      Object.keys(pc).forEach(function(gk) {
+        if (pc[gk] && typeof pc[gk] === 'object') {
+          PI_FIELDS.forEach(function(field) { delete pc[gk][field]; });
+        }
+      });
+    });
+    return postConfig(API_SAVE, payload).then(function(saved) {
+      configData = saved;
+      toast(successMessage || 'Saved');
+      if (afterSave) afterSave();
+    });
+  }, 'Save failed');
 }
 
 /* ── Devices ───────────────────────────────────────────────── */
@@ -773,23 +807,30 @@ function addDevice() {
   var inp = document.getElementById('newDeviceName');
   var name = inp.value.trim();
   if (!name) return toast('Enter a name', true);
+  if (!configData) return toast('Config has not loaded', true);
   if (configData[name]) return toast('Already exists', true);
-  configData[name] = { plantConfig: {}, sensorConfig: {}, deviceConfig: { dn: name, main: 0, mssr: 0, irig: 0 } };
-  inp.value = '';
-  saveConfig().then(init);
+  return saveConfig(function(data) {
+    data[name] = { plantConfig: {}, sensorConfig: {}, deviceConfig: { dn: name, main: 0, mssr: 0, irig: 0 } };
+  }, 'Device added', function() {
+    inp.value = '';
+    populateDevices();
+    refresh();
+  });
 }
 
 function deleteDevice() {
   var d = curDev();
   if (!d || !confirm('Delete "' + d + '"?')) return;
-  delete configData[d];
-  saveConfig().then(init);
+  return saveConfig(function(data) { delete data[d]; }, 'Device deleted', function() {
+    populateDevices();
+    refresh();
+  });
 }
 
 /* ── Save single field (no re-render) ──────────────────────── */
 
-function saveField(cfg, rowIdx, colKey, value) {
-  var d = curDev();
+function saveField(cfg, rowIdx, colKey, value, d) {
+  d = d || curDev();
   if (!d || !configData[d] || !configData[d][cfg.dataKey]) return;
   var col = null;
   for (var i = 0; i < cfg.columns.length; i++) {
@@ -801,18 +842,10 @@ function saveField(cfg, rowIdx, colKey, value) {
     }
   }
   if (!col) return;
-  configData[d][cfg.dataKey][rowIdx][colKey] = fmt(value, col.type);
-  saveConfig();
-}
-
-function reindexData(cfg) {
-  var d = curDev();
-  var old = configData[d][cfg.dataKey];
-  var arr = [];
-  Object.keys(old).forEach(function(k) { if (old[k]) arr.push(old[k]); });
-  var fresh = {};
-  for (var i = 0; i < arr.length; i++) fresh[i] = arr[i];
-  configData[d][cfg.dataKey] = fresh;
+  var formatted = fmt(value, col.type);
+  return saveConfig(function(data) {
+    data[d][cfg.dataKey][rowIdx][colKey] = formatted;
+  }, 'Saved', renderOverrides);
 }
 
 /* ── Widget renderers ──────────────────────────────────────── */
@@ -855,6 +888,7 @@ function renderClickEdit(td, value, col, cfg, rowIdx) {
       var newVal = inp.value;
       td.textContent = '';
       var formatted = fmt(newVal, col.type);
+      value = formatted;
       span.textContent = displayVal(formatted, col.type);
       if (!span.textContent) span.innerHTML = '&mdash;';
       td.appendChild(span);
@@ -889,8 +923,9 @@ function renderSlider(td, value, col, cfg, rowIdx) {
 
   range.oninput = function() {
     lbl.textContent = range.value + '%';
-    debounce('slider-' + rowIdx, function() {
-      saveField(cfg, rowIdx, col.key, Number(range.value));
+    var device = curDev();
+    debounce('slider-' + device + '-' + rowIdx, function() {
+      saveField(cfg, rowIdx, col.key, Number(range.value), device);
     });
   };
 }
@@ -913,8 +948,9 @@ function renderToggle(td, value, col, cfg, rowIdx) {
 
   cb.onchange = function() {
     var newVal = col.type === 'boolean' ? cb.checked : (cb.checked ? 1 : 0);
-    debounce('toggle-' + col.key + '-' + rowIdx, function() {
-      saveField(cfg, rowIdx, col.key, newVal);
+    var device = curDev();
+    debounce('toggle-' + device + '-' + col.key + '-' + rowIdx, function() {
+      saveField(cfg, rowIdx, col.key, newVal, device);
     });
   };
 }
@@ -930,9 +966,9 @@ function renderChips(td, value, col, cfg, rowIdx) {
   var wrap = document.createElement('div');
   wrap.className = 'chip-display';
 
-  function refreshChips() {
+  function refreshChips(current) {
     wrap.innerHTML = '';
-    var hrs = ttToHours(configData[curDev()][cfg.dataKey][rowIdx][col.key] || 0);
+    var hrs = ttToHours(current || 0);
     if (hrs.length === 0) {
       wrap.innerHTML = '&mdash;';
     } else {
@@ -944,7 +980,7 @@ function renderChips(td, value, col, cfg, rowIdx) {
       });
     }
   }
-  refreshChips();
+  refreshChips(value);
   td.appendChild(wrap);
 
   wrap.onclick = function(e) {
@@ -952,7 +988,8 @@ function renderChips(td, value, col, cfg, rowIdx) {
     var existing = document.querySelectorAll('.chip-popup');
     for (var i = 0; i < existing.length; i++) existing[i].parentNode.removeChild(existing[i]);
 
-    var curVal = configData[curDev()][cfg.dataKey][rowIdx][col.key] || 0;
+    var device = curDev();
+    var curVal = value || 0;
     var popup = document.createElement('div');
     popup.className = 'chip-popup';
 
@@ -974,10 +1011,10 @@ function renderChips(td, value, col, cfg, rowIdx) {
           ev.stopPropagation();
           curVal = curVal ^ (1 << hour);
           opt.classList.toggle('sel');
-          configData[curDev()][cfg.dataKey][rowIdx][col.key] = curVal;
-          refreshChips();
-          debounce('chips-' + rowIdx, function() {
-            saveField(cfg, rowIdx, col.key, curVal);
+          value = curVal;
+          refreshChips(curVal);
+          debounce('chips-' + device + '-' + rowIdx, function() {
+            saveField(cfg, rowIdx, col.key, curVal, device);
           });
         };
         popup.appendChild(opt);
@@ -1088,11 +1125,8 @@ function renderTable(cfg) {
     (function(k) {
       delBtn.onclick = function() {
         if (!confirm('Delete this row?')) return;
-        delete configData[curDev()][cfg.dataKey][k];
-        reindexData(cfg);
-        saveConfig().then(function() {
-          fetchConfig().then(function() { renderTable(cfg); });
-        });
+        var d = curDev();
+        return saveConfig(function(data) { delete data[d][cfg.dataKey][k]; }, 'Deleted', refresh);
       };
     })(key);
     actTd.appendChild(delBtn);
@@ -1171,20 +1205,21 @@ function addItem(cfg) {
 
   var d = curDev();
   if (!d) return toast('Select a device', true);
-  if (!configData[d][cfg.dataKey]) configData[d][cfg.dataKey] = {};
-  var data = configData[d][cfg.dataKey];
-  data[Object.keys(data).length] = item;
-
-  saveConfig().then(function() {
-    fetchConfig().then(function() {
-      renderTable(cfg);
-      // Reset chip grid selections after add
-      var wtGrid = document.getElementById('wt-grid');
-      if (wtGrid) {
-        var sel = wtGrid.querySelectorAll('.chip-opt.sel');
-        for (var i = 0; i < sel.length; i++) sel[i].classList.remove('sel');
-      }
+  return saveConfig(function(data) {
+    if (!data[d][cfg.dataKey]) data[d][cfg.dataKey] = {};
+    var rows = data[d][cfg.dataKey];
+    var nextKey = 0;
+    Object.keys(rows).forEach(function(key) {
+      if (Number.isSafeInteger(Number(key))) nextKey = Math.max(nextKey, Number(key) + 1);
     });
+    rows[nextKey] = item;
+  }, 'Added', function() {
+    refresh();
+    var wtGrid = document.getElementById('wt-grid');
+    if (cfg === plantCfg && wtGrid) {
+      var selected = wtGrid.querySelectorAll('.chip-opt.sel');
+      for (var i = 0; i < selected.length; i++) selected[i].classList.remove('sel');
+    }
   });
 }
 
@@ -1192,21 +1227,24 @@ function addItem(cfg) {
 
 function renderDeviceConfig() {
   var d = configData && configData[curDev()] && configData[curDev()].deviceConfig;
-  if (!d) return;
+  d = d || {};
   var dn = document.getElementById('dn'); if (dn) dn.value = d.dn || '';
-  var ms = document.getElementById('mssr'); if (ms) ms.checked = (d.mssr === 1);
-  var ir = document.getElementById('irig'); if (ir) ir.checked = (d.irig === 1);
+  ['main', 'mssr', 'irig'].forEach(function(key) {
+    var control = document.getElementById(key);
+    if (control) control.checked = [1, '1', true].indexOf(d[key]) !== -1;
+  });
 }
 
 function saveDeviceConfig() {
   var d = curDev();
   if (!d) return toast('Select a device', true);
-  if (!configData[d].deviceConfig) configData[d].deviceConfig = {};
-  var dc = configData[d].deviceConfig;
-  dc.dn = document.getElementById('dn').value || d;
-  dc.mssr = document.getElementById('mssr').checked ? 1 : 0;
-  dc.irig = document.getElementById('irig').checked ? 1 : 0;
-  saveConfig().then(function() { toast('Device config saved'); refresh(); });
+  var fields = { dn: document.getElementById('dn').value || d };
+  ['main', 'mssr', 'irig'].forEach(function(key) {
+    fields[key] = document.getElementById(key).checked ? 1 : 0;
+  });
+  return saveConfig(function(data) {
+    data[d].deviceConfig = Object.assign({}, data[d].deviceConfig, fields);
+  }, 'Device config saved', refresh);
 }
 
 /* ── Override (Water Now) ──────────────────────────────────── */
@@ -1226,7 +1264,8 @@ function renderOverrides() {
   Object.keys(pc).forEach(function(key) {
     var group = pc[key];
     if (!group || !group.pn) return;
-    if (group.ps !== 1 && group.ps !== '1' && group.ps !== true) return;
+    var pending = oc[key] && oc[key].active === 1;
+    if (!pending && group.ps !== 1 && group.ps !== '1' && group.ps !== true) return;
     hasRows = true;
 
     var row = document.createElement('div');
@@ -1237,8 +1276,6 @@ function renderOverrides() {
     name.textContent = group.pn;
     row.appendChild(name);
 
-    var pending = oc[key] && oc[key].active;
-
     if (pending) {
       var badge = document.createElement('span');
       badge.className = 'override-pending';
@@ -1248,9 +1285,10 @@ function renderOverrides() {
       var cancelBtn = document.createElement('button');
       cancelBtn.className = 'btn btn-danger btn-sm';
       cancelBtn.textContent = 'Cancel';
-      (function(k) {
-        cancelBtn.onclick = function() { cancelOverride(k); };
-      })(key);
+      cancelBtn.onclick = function() {
+        cancelBtn.disabled = true;
+        cancelOverride(key, oc[key].id);
+      };
       row.appendChild(cancelBtn);
     } else {
       var durInput = document.createElement('input');
@@ -1272,9 +1310,14 @@ function renderOverrides() {
       var queueBtn = document.createElement('button');
       queueBtn.className = 'btn btn-warn btn-sm';
       queueBtn.textContent = 'Queue';
-      (function(k, inp) {
-        queueBtn.onclick = function() { queueOverride(k, inp.value); };
-      })(key, durInput);
+      queueBtn.onclick = function() {
+        if (!durInput.checkValidity() || !durInput.value) {
+          toast('Enter a duration from 1 to 300 seconds', true);
+          return;
+        }
+        queueBtn.disabled = true;
+        queueOverride(key, durInput.value);
+      };
       row.appendChild(queueBtn);
     }
 
@@ -1289,31 +1332,31 @@ function renderOverrides() {
 function queueOverride(groupKey, duration) {
   var d = curDev();
   if (!d) return toast('Select a device', true);
-  var secs = parseInt(duration, 10);
-  if (!secs || secs < 1) secs = 10;
-  if (secs > 300) {                       // firmware clamps at max_total_water_time_sec
-    secs = 300;
-    toast('Duration capped at 300s', true);
+  var secs = Number(duration);
+  if (!Number.isInteger(secs) || secs < 1 || secs > 300) {
+    return toast('Enter a duration from 1 to 300 seconds', true);
   }
-  if (!configData[d].overrideConfig) configData[d].overrideConfig = {};
-  configData[d].overrideConfig[groupKey] = { active: 1, duration: secs };
-  var name = (configData[d].plantConfig[groupKey] || {}).pn || groupKey;
-  saveConfig().then(function() {
-    toast('Override queued for ' + name);
-    renderOverrides();
-  });
+  return changeConfig(function() {
+    return postConfig(API_QUEUE, { deviceName: d, groupKey: groupKey, duration: secs }).then(function(queued) {
+      var device = configData[d];
+      if (!device.overrideConfig) device.overrideConfig = {};
+      device.overrideConfig[groupKey] = queued;
+      toast('Override queued for ' + (device.plantConfig[groupKey] || {}).pn);
+      renderOverrides();
+    });
+  }, 'Queue failed');
 }
 
-function cancelOverride(groupKey) {
+function cancelOverride(groupKey, id) {
   var d = curDev();
   if (!d) return;
-  if (configData[d].overrideConfig) {
-    delete configData[d].overrideConfig[groupKey];
-  }
-  saveConfig().then(function() {
-    toast('Override cancelled');
-    renderOverrides();
-  });
+  return changeConfig(function() {
+    return postConfig(API_CANCEL, { deviceName: d, groupKey: groupKey, id: id }).then(function() {
+      delete configData[d].overrideConfig[groupKey];
+      toast('Override cancelled');
+      renderOverrides();
+    });
+  }, 'Cancel failed');
 }
 
 /* ── Navigation ────────────────────────────────────────────── */
@@ -1337,10 +1380,12 @@ function refresh() {
 }
 
 function init() {
-  fetchConfig().then(function() {
-    if (!configData) return;
+  return fetchConfig().then(function() {
     populateDevices();
     refresh();
+  }).catch(function(error) {
+    console.error('Fetch:', error);
+    toast('Failed to load config', true);
   });
 }
 

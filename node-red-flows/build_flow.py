@@ -83,190 +83,222 @@ function deviceContent(dev) {
     return JSON.stringify(copy);
 }"""
 
-merge_wm_func = ts_helpers_js + """
+config_api_func = ts_helpers_js + """
 
 const configPath = '/data/bewae/full-config.json';
-let currentConfig = {};
-try {
-    currentConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-} catch(e) {
-    node.warn('Could not read existing config: ' + e.message);
+const saveRoute = '/bewae/save-backendconfig-full';
+const fullRoute = '/bewae/get-backendconfig-full';
+const route = msg.req ? msg.req.route.path : saveRoute;
+const body = msg.payload;
+
+function isObject(value) {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-const incoming = msg.payload;
+function own(object, key) {
+    return isObject(object) && Object.prototype.hasOwnProperty.call(object, key)
+        ? object[key] : undefined;
+}
 
-for (const [deviceName, device] of Object.entries(incoming)) {
-    if (!device || !device.plantConfig) continue;
-    const currentDevice = currentConfig[deviceName];
+function fail(statusCode, message) {
+    const error = new Error(message);
+    error.statusCode = statusCode;
+    throw error;
+}
 
-    if (currentDevice && currentDevice.plantConfig) {
+function readConfig() {
+    let raw;
+    try {
+        raw = fs.readFileSync(configPath, 'utf8');
+    } catch (error) {
+        if (error.code === 'ENOENT' && (route === saveRoute || route === fullRoute)) return {};
+        throw error;
+    }
+    const config = JSON.parse(raw);
+    if (!isObject(config)) throw new Error('Config must be a JSON object');
+    return config;
+}
+
+function replaceConfig(config) {
+    const temporary = configPath + '.' + crypto.randomBytes(16).toString('hex') + '.tmp';
+    let fd;
+    let created = false;
+    try {
+        fs.mkdirSync(configPath.slice(0, configPath.lastIndexOf('/')), { recursive: true });
+        fd = fs.openSync(temporary, 'wx');
+        created = true;
+        fs.writeFileSync(fd, JSON.stringify(config, null, 2) + '\\n', 'utf8');
+        fs.fsyncSync(fd);
+        fs.closeSync(fd);
+        fd = undefined;
+        fs.renameSync(temporary, configPath);
+        created = false;
+    } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+        if (created) fs.unlinkSync(temporary);
+    }
+}
+
+// Migrate pre-ID pending requests on read. An ID-less request can only come
+// from the old format, so this reserved ID will always refer to that request.
+function addLegacyIds(config) {
+    for (const device of Object.values(config)) {
+        if (!isObject(device) || !isObject(device.overrideConfig)) continue;
+        for (const entry of Object.values(device.overrideConfig)) {
+            if (isObject(entry) && entry.active === 1 && !entry.id) entry.id = 'legacy';
+        }
+    }
+}
+
+function saveConfig(current) {
+    if (!isObject(body)) fail(400, 'Config must be a JSON object');
+    for (const [deviceName, device] of Object.entries(body)) {
+        if (!isObject(device) || !isObject(device.plantConfig)) fail(400, 'Invalid device config');
+        const previous = own(current, deviceName);
+        const overrides = Object.create(null);
         for (const [groupKey, group] of Object.entries(device.plantConfig)) {
-            const currentGroup = currentDevice.plantConfig[groupKey];
-            if (currentGroup && currentGroup.wm !== undefined) {
-                group.wm = currentGroup.wm;
+            if (groupKey === 'checksum') continue;
+            if (!isObject(group)) fail(400, 'Invalid plant group');
+            const previousGroup = previous && own(previous.plantConfig, groupKey);
+            const wm = own(previousGroup, 'wm');
+            if (wm !== undefined) group.wm = wm;
+            const queued = previous && own(previous.overrideConfig, groupKey);
+            if (isObject(queued)) overrides[groupKey] = queued;
+        }
+        delete device._ts;
+        delete device.overrideConfig;
+        if (Object.keys(overrides).length || (previous && isObject(previous.overrideConfig))) {
+            device.overrideConfig = overrides;
+        }
+        const previousTs = previous && previous._ts;
+        device._ts = previousTs && deviceContent(device) === deviceContent(previous)
+            ? previousTs : makeTs(previousTs);
+    }
+    return body;
+}
+
+function updateMultipliers(config) {
+    if (!isObject(body)) fail(400, 'Invalid multiplier update');
+    let changed = false;
+    for (const [deviceName, updates] of Object.entries(body)) {
+        if (!isObject(updates)) fail(400, 'Invalid multiplier update');
+        const device = own(config, deviceName);
+        let deviceChanged = false;
+        for (const [groupKey, wm] of Object.entries(updates)) {
+            if (typeof wm !== 'number' || !Number.isFinite(wm) || wm < 0) fail(400, 'Invalid multiplier');
+            const group = device && own(device.plantConfig, groupKey);
+            if (isObject(group) && groupKey !== 'checksum' && group.wm !== wm) {
+                group.wm = wm;
+                deviceChanged = true;
             }
         }
+        if (deviceChanged) {
+            device._ts = makeTs(device._ts);
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+function updateOverride(config) {
+    if (!isObject(body) || typeof body.deviceName !== 'string' || typeof body.groupKey !== 'string') {
+        fail(400, 'Expected deviceName and groupKey');
     }
 
-    // Bump _ts only if device content actually changed; otherwise keep prior _ts.
-    const prevTs = currentDevice ? currentDevice._ts : undefined;
-    if (currentDevice && deviceContent(device) === deviceContent(currentDevice)) {
-        if (prevTs) device._ts = prevTs;
+    const device = own(config, body.deviceName);
+    if (!isObject(device)) fail(404, 'Device not found');
+    const key = body.groupKey;
+    const overrides = Object.assign(Object.create(null), device.overrideConfig);
+    let response = {};
+    if (route === '/bewae/queue-override') {
+        const group = own(device.plantConfig, key);
+        if (key === 'checksum' || !isObject(group) || !group.pn) fail(404, 'Group not found');
+        if (![1, '1', true].includes(group.ps)) fail(409, 'Group is disabled');
+        if (!Number.isInteger(body.duration) || body.duration < 1 || body.duration > 300) {
+            fail(400, 'Duration must be an integer from 1 to 300 seconds');
+        }
+        response = { active: 1, duration: body.duration, id: crypto.randomBytes(16).toString('hex') };
+        overrides[key] = response;
     } else {
-        device._ts = makeTs(prevTs);
+        if (typeof body.id !== 'string' || !body.id) fail(400, 'Expected override id');
+        const queued = own(overrides, key);
+        if (!queued || queued.id !== body.id) fail(409, 'Request is no longer pending');
+        delete overrides[key];
     }
+    device.overrideConfig = overrides;
+    device._ts = makeTs(device._ts);
+    return response;
 }
 
-msg.payload = incoming;
-return msg;"""
+function acknowledgeOverrides(config) {
+    if (!isObject(body) || typeof body.deviceName !== 'string' || !isObject(body.requests)) {
+        fail(400, 'Expected deviceName and requests');
+    }
+    const device = own(config, body.deviceName);
+    const overrides = device && device.overrideConfig;
+    const cleared = Object.create(null);
+    for (const [key, id] of Object.entries(body.requests)) {
+        if (typeof id !== 'string' || !id) fail(400, 'Invalid override id');
+        const queued = own(overrides, key);
+        if (queued && queued.active === 1 && queued.id === id) {
+            cleared[key] = id;
+            delete overrides[key];
+        }
+    }
+    if (Object.keys(cleared).length) {
+        device._ts = makeTs(device._ts);
+        replaceConfig(config);
+    }
+    return { cleared };
+}
 
-filter_func = """var deviceName = msg.req.query.deviceName;
-var fileType = msg.req.query.fileType;
-
+// Synchronous read/modify/replace keeps all config mutations in order in
+// this Node-RED process. Each failed operation goes straight to HTTP output.
 try {
-    var config = JSON.parse(msg.payload);
-
-    function returnEmpty() {
-        msg.payload = {};
-        return msg;
-    }
-
-    if (!deviceName && !fileType) {
-        msg.payload = config;
-        return msg;
-    }
-
-    if (deviceName && !fileType) {
-        if (config[deviceName]) {
-            msg.payload = config[deviceName];
-            return msg;
-        } else {
-            return returnEmpty();
+    let config = readConfig();
+    addLegacyIds(config);
+    switch (route) {
+        case saveRoute:
+            config = saveConfig(config);
+            replaceConfig(config);
+            msg.payload = config;
+            break;
+        case fullRoute:
+            msg.payload = config;
+            break;
+        case '/bewae/get-config': {
+            const { deviceName, fileType } = msg.req.query;
+            const device = own(config, deviceName);
+            msg.payload = fileType ? own(device, fileType) || {} : deviceName ? device || {} : config;
+            break;
         }
-    }
-
-    if (deviceName && fileType) {
-        if (config[deviceName] && config[deviceName][fileType]) {
-            msg.payload = config[deviceName][fileType];
-            return msg;
-        } else {
-            return returnEmpty();
+        case '/bewae/get-ts': {
+            const device = own(config, msg.req.query.deviceName);
+            msg.payload = { _ts: (device && device._ts) || '' };
+            break;
         }
+        case '/bewae/update-wm':
+            if (updateMultipliers(config)) replaceConfig(config);
+            msg.payload = config;
+            break;
+        case '/bewae/queue-override':
+        case '/bewae/cancel-override':
+            msg.payload = updateOverride(config);
+            replaceConfig(config);
+            break;
+        case '/bewae/clear-override':
+            msg.payload = acknowledgeOverrides(config);
+            break;
+        default:
+            fail(404, 'Unknown config operation');
     }
-
-    return returnEmpty();
+    msg.statusCode = 200;
 } catch (error) {
-    return returnEmpty();
-}"""
-
-update_wm_func = ts_helpers_js + """
-
-var configPath = '/data/bewae/full-config.json';
-var currentConfig = {};
-try {
-    currentConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-} catch(e) {
-    node.error('Could not read config: ' + e.message);
-    msg.payload = { error: 'Failed to read config', detail: e.message };
-    msg.statusCode = 500;
-    return msg;
+    msg.statusCode = error.statusCode || 500;
+    if (msg.statusCode === 500) node.warn(error.message);
+    msg.payload = { error: error.statusCode ? error.message : 'Config file operation failed' };
 }
-
-var wmUpdates = msg.payload;
-var updated = 0;
-var changedDevices = {};
-var deviceNames = Object.keys(wmUpdates);
-
-for (var i = 0; i < deviceNames.length; i++) {
-    var deviceName = deviceNames[i];
-    var groups = wmUpdates[deviceName];
-    if (!currentConfig[deviceName] || !currentConfig[deviceName].plantConfig) {
-        node.warn('Device not found in config: ' + deviceName);
-        continue;
-    }
-    var groupKeys = Object.keys(groups);
-    for (var j = 0; j < groupKeys.length; j++) {
-        var groupKey = groupKeys[j];
-        if (currentConfig[deviceName].plantConfig[groupKey]) {
-            var oldVal = currentConfig[deviceName].plantConfig[groupKey].wm;
-            var newVal = groups[groupKey];
-            if (oldVal !== newVal) {
-                currentConfig[deviceName].plantConfig[groupKey].wm = newVal;
-                updated++;
-                changedDevices[deviceName] = true;
-            }
-        } else {
-            node.warn('Group not found: ' + deviceName + '/' + groupKey);
-        }
-    }
-}
-
-Object.keys(changedDevices).forEach(function(d) {
-    currentConfig[d]._ts = makeTs(currentConfig[d]._ts);
-});
-
-msg.payload = currentConfig;
-msg.wmUpdated = updated;
-return msg;"""
-
-clear_override_func = ts_helpers_js + """
-
-var configPath = '/data/bewae/full-config.json';
-var currentConfig = {};
-try {
-    currentConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-} catch(e) {
-    node.error('Could not read config: ' + e.message);
-    msg.payload = { error: 'Failed to read config', detail: e.message };
-    msg.statusCode = 500;
-    return msg;
-}
-
-var clearRequests = msg.payload;
-var cleared = 0;
-var changedDevices = {};
-var deviceNames = Object.keys(clearRequests);
-
-for (var i = 0; i < deviceNames.length; i++) {
-    var deviceName = deviceNames[i];
-    var groupKeys = clearRequests[deviceName];
-    if (!currentConfig[deviceName] || !currentConfig[deviceName].overrideConfig) {
-        continue;
-    }
-    if (!Array.isArray(groupKeys)) groupKeys = [groupKeys];
-    for (var j = 0; j < groupKeys.length; j++) {
-        var gk = String(groupKeys[j]);
-        if (currentConfig[deviceName].overrideConfig[gk]) {
-            delete currentConfig[deviceName].overrideConfig[gk];
-            cleared++;
-            changedDevices[deviceName] = true;
-        }
-    }
-}
-
-Object.keys(changedDevices).forEach(function(d) {
-    currentConfig[d]._ts = makeTs(currentConfig[d]._ts);
-});
-
-msg.payload = currentConfig;
-msg.overrideCleared = cleared;
-return msg;"""
-
-get_ts_func = """var deviceName = msg.req.query.deviceName;
-try {
-    var config = JSON.parse(msg.payload);
-    if (!deviceName || !config[deviceName]) {
-        msg.payload = { _ts: "" };
-        return msg;
-    }
-    msg.payload = { _ts: config[deviceName]._ts || "" };
-    return msg;
-} catch (e) {
-    msg.payload = { _ts: "" };
-    return msg;
-}"""
-
-error_func = 'msg.payload = {\n    error: "Config file operation failed",\n    detail: msg.error ? msg.error.message : "Unknown error"\n};\nmsg.statusCode = 500;\nreturn msg;'
+return msg.req ? msg : null;"""
 
 test_data = json.dumps({
     "default": {
@@ -284,73 +316,34 @@ test_data = json.dumps({
 
 TAB = "rw_tab"
 
+
+def http_in(node_id, name, url, method, y):
+    return {"id": node_id, "type": "http in", "z": TAB, "name": name, "url": url,
+            "method": method, "upload": False, "swaggerDoc": "", "x": 210, "y": y,
+            "wires": [["rw_api"]]}
+
+
 flow = [
     {"id": TAB, "type": "tab", "label": "bewae-config", "disabled": False, "info": "", "env": [
         {"name": "BEWAE_TIMEZONE", "type": "str", "value": args.timezone}
     ]},
 
-    # --- Config Page ---
-    {"id": "rw_c1", "type": "comment", "z": TAB, "name": "Config Page (template-embedded)", "info": "", "x": 300, "y": 60, "wires": []},
     {"id": "rw_http_page", "type": "http in", "z": TAB, "name": "config page", "url": "/bewae-working", "method": "get", "upload": False, "swaggerDoc": "", "x": 200, "y": 100, "wires": [["rw_tpl"]]},
     {"id": "rw_tpl", "type": "template", "z": TAB, "name": "bewae-config.html", "field": "payload", "fieldType": "msg", "format": "html", "syntax": "plain", "template": html, "output": "str", "x": 460, "y": 100, "wires": [["rw_resp_page"]]},
-    {"id": "rw_resp_page", "type": "http response", "z": TAB, "name": "serve page", "statusCode": "200", "headers": {"content-type": "text/html"}, "x": 700, "y": 100, "wires": []},
+    {"id": "rw_resp_page", "type": "http response", "z": TAB, "name": "serve page", "statusCode": "200", "headers": {"content-type": "text/html"}, "x": 730, "y": 100, "wires": []},
 
-    # --- Backend Config API ---
-    {"id": "rw_c2", "type": "comment", "z": TAB, "name": "Backend Config API (full-config.json)", "info": "", "x": 280, "y": 160, "wires": []},
-    {"id": "rw_get", "type": "http in", "z": TAB, "name": "[get] full config", "url": "/bewae/get-backendconfig-full", "method": "get", "upload": False, "swaggerDoc": "", "x": 210, "y": 200, "wires": [["rw_read1"]]},
-    {"id": "rw_read1", "type": "file in", "z": TAB, "name": "read config", "filename": "/data/bewae/full-config.json", "filenameType": "str", "format": "utf8", "chunk": False, "sendError": True, "encoding": "none", "allProps": False, "x": 440, "y": 200, "wires": [["rw_json1"]]},
-    {"id": "rw_json1", "type": "json", "z": TAB, "name": "", "property": "payload", "action": "", "pretty": False, "x": 610, "y": 200, "wires": [["rw_resp_get", "rw_dbg_get"]]},
-    {"id": "rw_resp_get", "type": "http response", "z": TAB, "name": "return config", "statusCode": "", "headers": {}, "x": 830, "y": 200, "wires": []},
-    {"id": "rw_dbg_get", "type": "debug", "z": TAB, "name": "debug GET", "active": False, "tosidebar": True, "console": False, "tostatus": False, "complete": "payload", "targetType": "msg", "statusVal": "", "statusType": "auto", "x": 830, "y": 160, "wires": []},
+    http_in("rw_get", "[get] full config", "/bewae/get-backendconfig-full", "get", 180),
+    http_in("rw_post", "[post] save config", "/bewae/save-backendconfig-full", "post", 220),
+    http_in("rw_get_esp", "[get] device config", "/bewae/get-config", "get", 260),
+    http_in("rw_get_ts", "[get] device ts", "/bewae/get-ts", "get", 300),
+    http_in("rw_post_wm", "[post] update wm", "/bewae/update-wm", "post", 340),
+    http_in("rw_post_queue", "[post] queue override", "/bewae/queue-override", "post", 380),
+    http_in("rw_post_cancel", "[post] cancel override", "/bewae/cancel-override", "post", 420),
+    http_in("rw_post_clr", "[post] clear override", "/bewae/clear-override", "post", 460),
+    {"id": "rw_api", "type": "function", "z": TAB, "name": "Config API", "func": config_api_func, "outputs": 1, "timeout": "", "noerr": 0, "initialize": "", "finalize": "", "libs": [{"var": "fs", "module": "fs"}, {"var": "crypto", "module": "crypto"}], "x": 470, "y": 320, "wires": [["rw_resp_api"]]},
+    {"id": "rw_resp_api", "type": "http response", "z": TAB, "name": "Config API response", "statusCode": "", "headers": {}, "x": 720, "y": 320, "wires": []},
 
-    # --- POST save ---
-    {"id": "rw_post", "type": "http in", "z": TAB, "name": "[post] save config", "url": "/bewae/save-backendconfig-full", "method": "post", "upload": False, "swaggerDoc": "", "x": 220, "y": 280, "wires": [["rw_merge"]]},
-    {"id": "rw_merge", "type": "function", "z": TAB, "name": "merge wm", "func": merge_wm_func, "outputs": 1, "timeout": "", "noerr": 0, "initialize": "", "finalize": "", "libs": [{"var": "fs", "module": "fs"}], "x": 440, "y": 280, "wires": [["rw_json2"]]},
-    {"id": "rw_json2", "type": "json", "z": TAB, "name": "stringify", "property": "payload", "action": "str", "pretty": True, "x": 620, "y": 300, "wires": [["rw_write"]]},
-    {"id": "rw_write", "type": "file", "z": TAB, "name": "write config", "filename": "/data/bewae/full-config.json", "filenameType": "str", "appendNewline": True, "createDir": False, "overwriteFile": "true", "encoding": "utf8", "x": 790, "y": 300, "wires": [["rw_resp_post", "rw_dbg_post"]]},
-    {"id": "rw_resp_post", "type": "http response", "z": TAB, "name": "200 OK", "statusCode": "200", "headers": {}, "x": 960, "y": 280, "wires": []},
-    {"id": "rw_dbg_post", "type": "debug", "z": TAB, "name": "debug POST", "active": False, "tosidebar": True, "console": False, "tostatus": False, "complete": "false", "statusVal": "", "statusType": "auto", "x": 970, "y": 320, "wires": []},
-
-    # --- Test inject ---
-    {"id": "rw_inject", "type": "inject", "z": TAB, "name": "test data", "props": [{"p": "payload"}], "repeat": "", "crontab": "", "once": False, "onceDelay": 0.1, "topic": "", "payload": test_data, "payloadType": "json", "x": 420, "y": 340, "wires": [["rw_json2"]]},
-
-    # --- ESP32 Config API ---
-    {"id": "rw_c3", "type": "comment", "z": TAB, "name": "ESP32 Config API (filtered by device/fileType)", "info": "", "x": 300, "y": 380, "wires": []},
-    {"id": "rw_get_esp", "type": "http in", "z": TAB, "name": "[get] device config", "url": "/bewae/get-config", "method": "get", "upload": False, "swaggerDoc": "", "x": 210, "y": 420, "wires": [["rw_read2"]]},
-    {"id": "rw_read2", "type": "file in", "z": TAB, "name": "read config", "filename": "/data/bewae/full-config.json", "filenameType": "str", "format": "utf8", "chunk": False, "sendError": True, "encoding": "none", "allProps": False, "x": 440, "y": 420, "wires": [["rw_filt"]]},
-    {"id": "rw_filt", "type": "function", "z": TAB, "name": "filter config", "func": filter_func, "outputs": 1, "timeout": "", "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 640, "y": 420, "wires": [["rw_resp_esp"]]},
-    {"id": "rw_resp_esp", "type": "http response", "z": TAB, "name": "return filtered", "statusCode": "", "headers": {}, "x": 840, "y": 420, "wires": []},
-
-    # --- Update WM API (Pi scripts POST wm values) ---
-    {"id": "rw_c5", "type": "comment", "z": TAB, "name": "Update WM API (Pi scripts POST wm values)", "info": "", "x": 300, "y": 480, "wires": []},
-    {"id": "rw_post_wm", "type": "http in", "z": TAB, "name": "[post] update wm", "url": "/bewae/update-wm", "method": "post", "upload": False, "swaggerDoc": "", "x": 210, "y": 520, "wires": [["rw_wm_merge"]]},
-    {"id": "rw_wm_merge", "type": "function", "z": TAB, "name": "merge wm updates", "func": update_wm_func, "outputs": 1, "timeout": "", "noerr": 0, "initialize": "", "finalize": "", "libs": [{"var": "fs", "module": "fs"}], "x": 440, "y": 520, "wires": [["rw_wm_json"]]},
-    {"id": "rw_wm_json", "type": "json", "z": TAB, "name": "stringify", "property": "payload", "action": "str", "pretty": True, "x": 620, "y": 520, "wires": [["rw_wm_write"]]},
-    {"id": "rw_wm_write", "type": "file", "z": TAB, "name": "write config", "filename": "/data/bewae/full-config.json", "filenameType": "str", "appendNewline": True, "createDir": False, "overwriteFile": "true", "encoding": "utf8", "x": 790, "y": 520, "wires": [["rw_wm_resp", "rw_wm_dbg"]]},
-    {"id": "rw_wm_resp", "type": "http response", "z": TAB, "name": "200 OK", "statusCode": "200", "headers": {}, "x": 960, "y": 500, "wires": []},
-    {"id": "rw_wm_dbg", "type": "debug", "z": TAB, "name": "debug WM", "active": False, "tosidebar": True, "console": False, "tostatus": False, "complete": "true", "statusVal": "", "statusType": "auto", "x": 960, "y": 540, "wires": []},
-
-    # --- Clear Override API (ESP32 clears consumed overrides) ---
-    {"id": "rw_c6", "type": "comment", "z": TAB, "name": "Clear Override API (ESP32 clears consumed overrides)", "info": "", "x": 320, "y": 580, "wires": []},
-    {"id": "rw_post_clr", "type": "http in", "z": TAB, "name": "[post] clear override", "url": "/bewae/clear-override", "method": "post", "upload": False, "swaggerDoc": "", "x": 220, "y": 620, "wires": [["rw_clr_fn"]]},
-    {"id": "rw_clr_fn", "type": "function", "z": TAB, "name": "clear overrides", "func": clear_override_func, "outputs": 1, "timeout": "", "noerr": 0, "initialize": "", "finalize": "", "libs": [{"var": "fs", "module": "fs"}], "x": 440, "y": 620, "wires": [["rw_clr_json"]]},
-    {"id": "rw_clr_json", "type": "json", "z": TAB, "name": "stringify", "property": "payload", "action": "str", "pretty": True, "x": 620, "y": 620, "wires": [["rw_clr_write"]]},
-    {"id": "rw_clr_write", "type": "file", "z": TAB, "name": "write config", "filename": "/data/bewae/full-config.json", "filenameType": "str", "appendNewline": True, "createDir": False, "overwriteFile": "true", "encoding": "utf8", "x": 790, "y": 620, "wires": [["rw_clr_resp", "rw_clr_dbg"]]},
-    {"id": "rw_clr_resp", "type": "http response", "z": TAB, "name": "200 OK", "statusCode": "200", "headers": {}, "x": 960, "y": 600, "wires": []},
-    {"id": "rw_clr_dbg", "type": "debug", "z": TAB, "name": "debug CLR", "active": False, "tosidebar": True, "console": False, "tostatus": False, "complete": "true", "statusVal": "", "statusType": "auto", "x": 960, "y": 640, "wires": []},
-
-    # --- Get TS API (ESP32 lightweight skip-download check) ---
-    {"id": "rw_c7", "type": "comment", "z": TAB, "name": "Get TS API (ESP32 lightweight skip-download check)", "info": "", "x": 310, "y": 680, "wires": []},
-    {"id": "rw_get_ts", "type": "http in", "z": TAB, "name": "[get] device ts", "url": "/bewae/get-ts", "method": "get", "upload": False, "swaggerDoc": "", "x": 200, "y": 720, "wires": [["rw_read_ts"]]},
-    {"id": "rw_read_ts", "type": "file in", "z": TAB, "name": "read config", "filename": "/data/bewae/full-config.json", "filenameType": "str", "format": "utf8", "chunk": False, "sendError": True, "encoding": "none", "allProps": False, "x": 440, "y": 720, "wires": [["rw_extract_ts"]]},
-    {"id": "rw_extract_ts", "type": "function", "z": TAB, "name": "extract ts", "func": get_ts_func, "outputs": 1, "timeout": "", "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 640, "y": 720, "wires": [["rw_resp_ts"]]},
-    {"id": "rw_resp_ts", "type": "http response", "z": TAB, "name": "return ts", "statusCode": "", "headers": {}, "x": 840, "y": 720, "wires": []},
-
-    # --- Error handling ---
-    {"id": "rw_c4", "type": "comment", "z": TAB, "name": "Error Handling", "info": "Catches file read/write errors and returns 500.", "x": 210, "y": 800, "wires": []},
-    {"id": "rw_catch", "type": "catch", "z": TAB, "name": "catch file errors", "scope": ["rw_read1", "rw_merge", "rw_write", "rw_read2", "rw_filt", "rw_wm_merge", "rw_wm_write", "rw_clr_fn", "rw_clr_write", "rw_read_ts", "rw_extract_ts"], "uncaught": False, "x": 230, "y": 840, "wires": [["rw_fmterr"]]},
-    {"id": "rw_fmterr", "type": "function", "z": TAB, "name": "format error", "func": error_func, "outputs": 1, "timeout": "", "noerr": 0, "initialize": "", "finalize": "", "libs": [], "x": 470, "y": 840, "wires": [["rw_resp_err"]]},
-    {"id": "rw_resp_err", "type": "http response", "z": TAB, "name": "error 500", "statusCode": "500", "headers": {}, "x": 670, "y": 840, "wires": []},
+    {"id": "rw_inject", "type": "inject", "z": TAB, "name": "test data", "props": [{"p": "payload"}], "repeat": "", "crontab": "", "once": False, "onceDelay": 0.1, "topic": "", "payload": test_data, "payloadType": "json", "x": 210, "y": 500, "wires": [["rw_api"]]},
 ]
 
 with open(args.output, 'w', encoding='utf-8') as f:

@@ -8,9 +8,12 @@ Standard library only - no network, no InfluxDB, no API key. Run with:
 """
 
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import calculate_weather_multiplier as cwm
+import weather_utils
 from fao56 import et0_hourly
 
 # FAO-56 Example 19: N'Diaye, Senegal, 16 deg 13' N, 1 October.
@@ -149,6 +152,15 @@ class TestComputeFactors(unittest.TestCase):
         with self.assertRaises(ValueError):
             cwm.compute_factors([], BASE_CONFIG, LAT, LON)
 
+    def test_rejects_short_gapped_and_duplicate_forecasts(self):
+        day = _day()
+        gapped = day[:4] + [dict(block, time=block["time"] + timedelta(hours=3))
+                            for block in day[4:]]
+        duplicate = day[:4] + [day[3]] + day[5:]
+        for blocks in (day[:-1], gapped, duplicate):
+            with self.subTest(blocks=blocks), self.assertRaises(ValueError):
+                cwm.compute_factors(blocks, BASE_CONFIG, LAT, LON)
+
     def test_rejects_bad_reference(self):
         for bad in (0, -1.0):
             with self.assertRaises(ValueError):
@@ -196,6 +208,41 @@ class TestApplyMultipliers(unittest.TestCase):
         _, updates = self._run()
         self.assertNotIn("checksum", updates["garden"])
         self.assertEqual(len(updates["garden"]), 5)
+
+
+class TestForecastCoverageFallback(unittest.TestCase):
+    def test_rejects_a_missing_first_block(self):
+        now = datetime(2026, 7, 15, 0, tzinfo=timezone.utc)
+        records = [SimpleNamespace(values={"_time": now + timedelta(hours=hour)})
+                   for hour in range(6, 30, 3)]
+        config = {"db_org": "", "server": "", "port": "", "bucket_env_forecast": "",
+                  "db_token_env_forecast": ""}
+        with patch.object(weather_utils, "InfluxDBClient") as influx, \
+                patch.object(weather_utils.time, "time", return_value=now.timestamp()):
+            influx.return_value.query_api.return_value.query.return_value = [
+                SimpleNamespace(records=records)]
+            with self.assertRaisesRegex(ValueError, "first forecast block"):
+                weather_utils.fetch_forecast_blocks_from_influx(config)
+
+    def test_incomplete_forecast_posts_fallback_only_in_live_mode(self):
+        config = dict(BASE_CONFIG, lat=LAT, lon=LON, nodered_url="http://fixture")
+        irrigation = {"garden": {"plantConfig": {"0": {"pn": "Rose"}}}}
+        for dry_run in (False, True):
+            with self.subTest(dry_run=dry_run), \
+                    patch.object(cwm, "load_config", return_value=config), \
+                    patch.object(cwm, "fetch_forecast_blocks_from_influx", return_value=_day()[:-1]), \
+                    patch.object(cwm, "load_irrigation_config_http", return_value=irrigation), \
+                    patch.object(cwm, "save_wm_http") as save, \
+                    patch.object(cwm, "publish_to_influxdb") as publish, \
+                    self.assertLogs(cwm.logger, level="ERROR"), \
+                    self.assertRaises(SystemExit) as exited:
+                cwm.main(dry_run=dry_run)
+            self.assertEqual(exited.exception.code, 1)
+            publish.assert_not_called()
+            if dry_run:
+                save.assert_not_called()
+            else:
+                save.assert_called_once_with("http://fixture", {"garden": {"0": 1.0}})
 
 
 if __name__ == "__main__":

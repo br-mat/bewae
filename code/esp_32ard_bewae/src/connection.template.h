@@ -18,8 +18,8 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
   // WiFi
-    #ifndef ssid
-    #define ssid "YOUR_WIFI_SSID"         // Your personal network SSID
+    #if !defined(BEWAE_WIFI_SSID) && !defined(ssid)
+    #define BEWAE_WIFI_SSID "YOUR_WIFI_SSID"
     #endif
 
     #ifndef wifi_password

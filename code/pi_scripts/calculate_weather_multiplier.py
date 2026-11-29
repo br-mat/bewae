@@ -23,6 +23,7 @@ import argparse
 import json
 import sys
 import time
+from datetime import timedelta
 
 from estimate_water_loss import reference_et0
 from weather_utils import (
@@ -41,6 +42,7 @@ logger = setup_logger("weather_multiplier", "weather_multiplier.log")
 # hourly ET0 rate covers three hours. V3 could ignore this because it compared
 # two sums; V4 needs real millimetres.
 BLOCK_HOURS = 3.0
+FORECAST_BLOCKS = 8
 
 
 def clamp(value, minimum, maximum):
@@ -91,8 +93,11 @@ def compute_factors(blocks, config, lat, lon):
     the two weather factors the groups are scaled by: `weather_factor` (rain
     subtracted) and `weather_factor_dry` (rain ignored, for roofed groups).
     """
-    if not blocks:
-        raise ValueError("No forecast blocks available")
+    if len(blocks) != FORECAST_BLOCKS or any(
+        current["time"] - previous["time"] != timedelta(hours=BLOCK_HOURS)
+        for previous, current in zip(blocks, blocks[1:])
+    ):
+        raise ValueError("Expected eight consecutive 3-hour forecast blocks")
 
     elevation_m = float(config.get("elevation_m", 0.0))
     wind_height_m = float(config.get("wind_height_m", 10.0))
@@ -270,16 +275,15 @@ def main(dry_run=False):
         lat = float(config["lat"])
         lon = float(config["lon"])
 
+        logger.info(f"Loading irrigation config from {nodered_url}...")
+        irrig_config = load_irrigation_config_http(nodered_url)
+
         logger.info("Fetching forecast from InfluxDB...")
-        blocks = fetch_forecast_blocks_from_influx(config, limit=8)
-        if not blocks:
-            raise ValueError("Empty or stale forecast response from InfluxDB")
+        blocks = fetch_forecast_blocks_from_influx(config, limit=FORECAST_BLOCKS)
         logger.info(f"Got {len(blocks)} forecast blocks")
 
         factors = compute_factors(blocks, config, lat, lon)
 
-        logger.info(f"Loading irrigation config from {nodered_url}...")
-        irrig_config = load_irrigation_config_http(nodered_url)
         wm_results, wm_updates = apply_multipliers_to_config(
             irrig_config,
             factors["weather_factor"],

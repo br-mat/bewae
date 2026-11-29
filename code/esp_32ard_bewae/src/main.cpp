@@ -22,7 +22,6 @@
 #include <DallasTemperature.h>
 
 //custom
-#include <connection.h>
 #include <Helper.h>
 #include <IrrigationController.h>
 #include <SensorController.h>
@@ -30,18 +29,14 @@
 #include <config.h>
 #include <LogFire.h>
 
-using namespace std;
+#include <connection.h>
+#undef ssid
 
 //######################################################################################################################
 //----------------------------------------------------------------------------------------------------------------------
 //---- GLOBAL VARIABLES AND DEFINITIONS --------------------------------------------------------------------------------
 //----------------------------------------------------------------------------------------------------------------------
 //######################################################################################################################
-//important global variables
-//byte sec_; byte min_; byte hour_; byte day_w_; byte day_m_; byte mon_; byte year_; // containing time variables
-
-bool thirsty = false; // marks if a watering cycle is needed
-
 // Setup a oneWire instance to communicate with any OneWire device
 OneWire oneWireGlobal(oneWireBus);
 
@@ -75,7 +70,8 @@ InfluxDBClient influx_client(INFLUXDB_URL, INFLUXDB_ORG, INFLUXDB_DB_NAME, INFLU
 long sensoringTask();
 // fetch manual watering overrides from server, write to running.Json, set thirsty
 // hour_changed: true if Phase 1 detected a new hour (enables scheduled+override combination)
-void checkOverrides(bool hour_changed, int current_hour, int current_day);
+bool checkOverrides(bool hour_changed, int current_hour, int current_day);
+bool hasPendingDuty(const struct tm& now);
 
 //######################################################################################################################
 //----------------------------------------------------------------------------------------------------------------------
@@ -128,40 +124,16 @@ void setup() {
   file.close();*/
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// initialize bme280 & ds18b20 sensor
+// Initialize the RTC bus. Sensor drivers initialize when a measurement is due.
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   HWHelper.enablePeripherals();
-  HWHelper.enableSensor();
-
-  // test bme280
-  delay(300); // giving some time to handle powerup of devices
-
-  if (!bme.begin(BME280_I2C_ADDRESS)) {
-    LogFire.log("BME280 not found", 3);
-  } else {
-    float temp_test = bme.readTemperature();
-    LogFire.log("BME280 ok t=" + String(temp_test, 1) + "C", 1);
-  }
-  delay(10);
-
-  // test ds18b20
-  soilsensorGlobal.begin();
-  delay(100);
-  soilsensorGlobal.requestTemperatures();
-  delay(5);
-  float temperatureC = soilsensorGlobal.getTempCByIndex(0);
-  if (temperatureC == -127.0) {
-    LogFire.log("DS18B20 not found", 3);
-  } else {
-    LogFire.log("DS18B20 ok t=" + String(temperatureC, 1) + "C", 1);
-  }
+  Wire.begin();
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // init time and date
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 #ifdef OFFLINE_TEST
-  // OFFLINE_TEST: skip NTP/WiFi time sync. loop() starts with last_hour=255,
-  // so the first iteration always detects an hour change and runs Phase 2 sync.
+  // OFFLINE_TEST: skip NTP/WiFi time sync.
   LogFire.log("bewae boot (offline)", 1);
   delay(30);
 #else
@@ -204,9 +176,6 @@ void setup() {
 #else
   LogFire.log("OFFLINE_TEST: skipping syncConfig", 1);
 #endif
-  // TEST DEVICE CONFIGURATION
-  SwitchController status_switches(&HWHelper); // initialize switch class
-
   {
     String filePath = String(IRRIG_CONFIG_PATH) + String(JSON_SUFFIX);
     DynamicJsonDocument jsonDoc = HWHelper.readConfigFile(filePath.c_str());
@@ -228,11 +197,11 @@ void setup() {
 //######################################################################################################################
 void loop(){
   // Persistent state — statics survive across loop() calls (light sleep preserves RAM)
-  static byte last_hour = 255;            // 255 = sentinel: force hour-change on first boot
+  static uint8_t last_hour = 255;         // 255 = sentinel: evaluate the schedule on first enabled wake
   static unsigned long last_sense_ms = 0; // tracks last sensor read timestamp
 
   ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-  // Phase 1: WAKE — read time, load switches, detect hour change
+  // Phase 1: WAKE — read the clock and poll configuration
   ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   HWHelper.enablePeripherals();
   delay(10);
@@ -240,8 +209,13 @@ void loop(){
   struct tm now;
   HWHelper.readTime(&now);
 
+#ifndef OFFLINE_TEST
+  HWHelper.wakeModemSleep();
+  const bool connected = WiFi.status() == WL_CONNECTED;
+  if (connected && HWHelper.syncConfig()) LogFire.log("sync: config error", 2);
+#endif
+
   SwitchController switches(&HWHelper);
-  bool hour_changed = (now.tm_hour != last_hour);
 
   LogFire.log(
     String("wake ") +
@@ -251,47 +225,30 @@ void loop(){
     " data=" + String(switches.getDataloggingSwitch()) +
     " heap=" + String(ESP.getFreeHeap()) + "B", 0);
 
-  if (!switches.getMainSwitch()) {
-    LogFire.log("sleep: main off", 0);
-    HWHelper.disablePeripherals();
-    HWHelper.system_sleep();
-#ifndef OFFLINE_TEST
-    Serial.flush();
-    unsigned long sleepTarget = millis() + measure_intervall;
-    while (millis() < sleepTarget) {
-      delayMicroseconds(500);
-      esp_light_sleep_start();
-    }
-#endif
-    return;
-  }
-
   ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-  // Phase 2: SYNC — on hour change: WiFi up, sync config, check overrides
+  // Phase 2: Check the refreshed switches before accepting commands or resuming duty.
   ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-  if (hour_changed) {
+  const bool mainOn = switches.getMainSwitch();
+  const bool irrigationOn = mainOn && switches.getIrrigationSystemSwitch();
+  const bool hour_changed = now.tm_hour != last_hour;
+  bool thirsty = false;
+  if (irrigationOn) {
+    const bool pending = hasPendingDuty(now);
 #ifndef OFFLINE_TEST
-    HWHelper.wakeModemSleep();
-    LogFire.log("sync: config update h=" + String(now.tm_hour), 1);
-    if (HWHelper.syncConfig()) LogFire.log("sync: config error", 2);
+    const bool accepted = connected && checkOverrides(hour_changed, now.tm_hour, now.tm_mday);
 #else
-    LogFire.log("OFFLINE_TEST: skipping syncConfig", 0);
+    const bool accepted = false;
 #endif
+    thirsty = hour_changed || pending || accepted;
     last_hour = now.tm_hour;
-    if (switches.getIrrigationSystemSwitch()) thirsty = true;
+  } else {
+    last_hour = 255;
   }
-
-#ifndef OFFLINE_TEST
-  // Override check every wake (~10 min), not just on hour change
-  if (WiFi.status() != WL_CONNECTED) HWHelper.wakeModemSleep();
-  checkOverrides(hour_changed, now.tm_hour, now.tm_mday);
-  if (!thirsty) HWHelper.disableWiFi();
-#endif
 
   ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // Phase 3: SENSE — if datalogging on and interval elapsed, read sensors
   ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-  if (switches.getDataloggingSwitch() && (millis() - last_sense_ms > measure_intervall)) {
+  if (mainOn && switches.getDataloggingSwitch() && (millis() - last_sense_ms > measure_intervall)) {
     LogFire.log("sense: reading sensors", 1);
 #ifndef OFFLINE_TEST
     if (WiFi.status() != WL_CONNECTED) HWHelper.wakeModemSleep();
@@ -304,7 +261,7 @@ void loop(){
   // Phase 4: WATER — if thirsty and irrigation on, run watering loop to completion
   // Safety: activate() blocks for full duration; NEVER interrupted; cooldowns enforced by readyToWater()
   ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-  if (thirsty && switches.getIrrigationSystemSwitch()) {
+  if (thirsty) {
     String path = String(IRRIG_CONFIG_PATH) + String(JSON_SUFFIX);
     DynamicJsonDocument doc = HWHelper.getJsonDoc(path.c_str());
 
@@ -362,7 +319,6 @@ void loop(){
             delay(500);
           }
           if (!finStatus) {
-            thirsty = false;
             still_watering = false;
           } else {
             Serial.flush();
@@ -406,6 +362,7 @@ void loop(){
   HWHelper.disablePeripherals();
 
   {
+    if (!mainOn) LogFire.log("sleep: main off", 0);
     int sleepMin = (int)(measure_intervall / 60000);
     int wakeMin = (now.tm_min + sleepMin) % 60;
     int wakeHour = (now.tm_hour + (now.tm_min + sleepMin) / 60) % 24;
@@ -521,125 +478,102 @@ long sensoringTask(){
 
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// override — fetch manual watering requests, write to running.Json, let Phase 4 handle it
+// Duty saved before a reset or a failed pulse write may still be pending this wake.
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-void checkOverrides(bool hour_changed, int current_hour, int current_day) {
-  // Fetch overrideConfig from server
+bool hasPendingDuty(const struct tm& now) {
+  DynamicJsonDocument runDoc = HWHelper.readRuntimeConfig();
+  for (JsonPair group : runDoc.as<JsonObject>()) {
+    if (strcmp(group.key().c_str(), "checksum") == 0) continue;
+    JsonObject state = group.value().as<JsonObject>();
+    if (state["dty"].as<int>() <= 0) continue;
+    JsonArray lastRun = state["up"].as<JsonArray>();
+    if (state["ovr"].as<int>() == 1 ||
+        (lastRun.size() >= 2 && lastRun[0].as<int>() == now.tm_hour &&
+         lastRun[1].as<int>() == now.tm_mday)) return true;
+  }
+  return false;
+}
+
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+// Claim the exact server commands before storing duty. A stale or unconfirmed
+// claim cannot energize a valve. Retain existing duty if an override is in progress.
+////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+bool checkOverrides(bool hour_changed, int current_hour, int current_day) {
   String webPath = String(WEB_PREFIX) + "?deviceName=" + DEVICE_NAME + "&fileType=overrideConfig";
   DynamicJsonDocument overrideDoc = HWHelper.getJSONConfig(SERVER, NODERED_PORT, webPath.c_str());
+  if (!overrideDoc.is<JsonObject>() || overrideDoc.size() == 0) return false;
 
-  if (overrideDoc.isNull() || overrideDoc.size() == 0) {
-    LogFire.log("override: none pending", 1);
-    return;
-  }
-
-  // Collect active overrides and build clear payload
-  JsonObject overrides = overrideDoc.as<JsonObject>();
-  DynamicJsonDocument clearDoc(256);
-  JsonArray clearKeys = clearDoc.createNestedArray(DEVICE_NAME);
-
-  for (JsonPair p : overrides) {
-    JsonObject entry = p.value();
-    if (entry.containsKey("active") && entry["active"].as<int>() == 1) {
-      clearKeys.add(p.key().c_str());
-    }
-  }
-  if (clearKeys.size() == 0) {
-    LogFire.log("override: none pending", 1);
-    return;
-  }
-
-  // Clear overrides on server BEFORE firing (safety: if ESP crashes mid-water, override won't re-fire)
-  String clearPayload;
-  serializeJson(clearDoc, clearPayload);
-  if (!HWHelper.postJSON(SERVER, NODERED_PORT, "/bewae/clear-override", clearPayload)) {
-    LogFire.log("override: clear failed, abort", 2);
-    return;
-  }
-  LogFire.log("override: cleared " + String(clearKeys.size()), 1);
-
-  // Validate override groups exist in local plantConfig
   String plantPath = String(IRRIG_CONFIG_PATH) + String(JSON_SUFFIX);
   DynamicJsonDocument plantDoc = HWHelper.readConfigFile(plantPath.c_str());
-  if (plantDoc.isNull()) return;
-  JsonObject groups = plantDoc.as<JsonObject>();
+  DynamicJsonDocument runDoc = HWHelper.readRuntimeConfig();
+  if (!plantDoc.is<JsonObject>() || !runDoc.is<JsonObject>()) return false;
 
-  // Write override durations to running.Json with ovr flag
-  DynamicJsonDocument runDoc = HWHelper.readConfigFile(RUNNING_FILE_PATH);
-  bool hasValid = false;
+  JsonObject overrides = overrideDoc.as<JsonObject>();
+  DynamicJsonDocument clearDoc(CONF_FILE_SIZE);
+  clearDoc["deviceName"] = DEVICE_NAME;
+  JsonObject requests = clearDoc.createNestedObject("requests");
 
-  for (JsonPair p : overrides) {
-    JsonObject entry = p.value();
-    if (!entry.containsKey("active") || entry["active"].as<int>() != 1) continue;
-    String key = p.key().c_str();
-    int duration = entry["duration"].as<int>();
+  for (JsonPair group : plantDoc.as<JsonObject>()) {
+    const char* key = group.key().c_str();
+    if (strcmp(key, "checksum") == 0) continue;
+    JsonObject entry = overrides[key].as<JsonObject>();
+    const char* id = entry["id"] | "";
+    if (entry["active"].as<int>() != 1 || !id[0] || entry["duration"].as<int>() <= 0) continue;
+    if (!IrrigationController::verifyScheduleConfig(group) || !group.value()["ps"].as<int16_t>()) continue;
 
-    if (!groups.containsKey(key)) {
-      LogFire.log("override: unknown group " + key, 2);
-      continue;
+    JsonObject state = runDoc[key].as<JsonObject>();
+    if (state["ovr"].as<int>() == 1 && state["dty"].as<int>() > 0) continue;
+    requests[key] = id;
+  }
+  if (!requests.size() || clearDoc.overflowed()) return false;
+
+  String clearPayload;
+  serializeJson(clearDoc, clearPayload);
+  String response;
+  DynamicJsonDocument clearResult(CONF_FILE_SIZE);
+  if (!HWHelper.postJSON(SERVER, NODERED_PORT, "/bewae/clear-override", clearPayload, response) ||
+      deserializeJson(clearResult, response) ||
+      !clearResult["cleared"].is<JsonObject>()) {
+    LogFire.log("override: claim could not be confirmed", 2);
+    return false;
+  }
+
+  JsonObject cleared = clearResult["cleared"].as<JsonObject>();
+  bool accepted = false;
+  for (JsonPair claim : cleared) {
+    const char* key = claim.key().c_str();
+    const char* requested = requests[key] | "";
+    const char* id = claim.value() | "";
+    if (!id[0] || strcmp(id, requested) != 0) continue;
+
+    JsonObject entry = overrides[key].as<JsonObject>();
+    JsonObject group = plantDoc[key].as<JsonObject>();
+    int combined = min(entry["duration"].as<int>(), max_total_water_time_sec);
+    JsonArray lastRun = runDoc[key]["up"].as<JsonArray>();
+    const bool sameHour = lastRun.size() >= 2 && lastRun[0].as<int>() == current_hour &&
+                          lastRun[1].as<int>() == current_day;
+    if (sameHour) {
+      combined += constrain(runDoc[key]["dty"].as<int>(), 0, max_total_water_time_sec);
+    } else if (hour_changed && current_hour >= 0 && current_hour < 24 &&
+               (group["wt"].as<uint32_t>() & (1UL << current_hour))) {
+      const float wm = group.containsKey("wm") ? constrain(group["wm"].as<float>(), 0.0f, 2.0f) : 1.0f;
+      combined += max(0, (int)(group["pw"].as<int16_t>() * wm));
+      runDoc[key].remove("up");
+      JsonArray up = runDoc[key].createNestedArray("up");
+      up.add(current_hour);
+      up.add(current_day);
     }
 
-    // Never trust the requested duration — the web form has no server-side validation
-    // and a typo here would water for as long as it says.
-    if (duration <= 0) {
-      LogFire.log("override: " + key + " invalid duration " + String(duration) + "s, ignored", 2);
-      continue;
-    }
-    if (duration > max_total_water_time_sec) {
-      LogFire.log("override: " + key + " duration " + String(duration) + "s exceeds max "
-                  + String(max_total_water_time_sec) + "s, clamped", 2);
-      duration = max_total_water_time_sec;
-    }
-
-    // If this wake is also a scheduled hour that hasn't fired yet, combine both amounts.
-    // "Same time" = hour_changed is true AND the group's timetable includes this hour.
-    // Any other wake = override amount only.
-    int combined = duration;
-    if (hour_changed && groups.containsKey(key)) {
-      JsonObject gdata = groups[key];
-      uint32_t timetable = gdata["wt"].as<uint32_t>();
-      if ((timetable & (1u << current_hour)) != 0) {
-        bool already_watered = false;
-        if (!runDoc.isNull() && runDoc.containsKey(key)) {
-          JsonVariant upVar = runDoc[key]["up"];
-          if (upVar.is<JsonArray>()) {
-            JsonArray up = upVar.as<JsonArray>();
-            if (up.size() >= 2 && up[0].as<int>() == current_hour && up[1].as<int>() == current_day)
-              already_watered = true;
-          }
-        }
-        if (!already_watered) {
-          float wm = gdata.containsKey("wm") ? constrain(gdata["wm"].as<float>(), 0.0f, 2.0f) : 1.0f;
-          int scheduled = max(0, (int)(gdata["pw"].as<int>() * wm));
-          combined += scheduled;
-          // Stamp the hour so the scheduled path doesn't re-fire this hour
-          runDoc[key].remove("up");
-          JsonArray up_arr = runDoc[key].createNestedArray("up");
-          up_arr.add(current_hour);
-          up_arr.add(current_day);
-          LogFire.log("override: queued " + key + " ovr=" + String(duration) + "s sched=" + String(scheduled) + "s total=" + String(combined) + "s", 1);
-        } else {
-          LogFire.log("override: queued " + key + " " + String(duration) + "s (sched already ran)", 1);
-        }
-      } else {
-        LogFire.log("override: queued " + key + " " + String(duration) + "s", 1);
-      }
-    } else {
-      LogFire.log("override: queued " + key + " " + String(duration) + "s", 1);
-    }
-    // Combined (override + same-hour scheduled) must respect the same ceiling
-    if (combined > max_total_water_time_sec) {
-      LogFire.log("override: " + key + " combined " + String(combined) + "s clamped to "
-                  + String(max_total_water_time_sec) + "s", 2);
-      combined = max_total_water_time_sec;
-    }
-    runDoc[key]["dty"] = combined;
+    runDoc[key]["dty"] = min(combined, max_total_water_time_sec);
     runDoc[key]["ovr"] = 1;
-    hasValid = true;
+    accepted = true;
   }
 
-  if (hasValid) {
-    HWHelper.writeConfigFile(runDoc, RUNNING_FILE_PATH);
-    thirsty = true;
+  if (!accepted) return false;
+  if (!HWHelper.writeRuntimeConfig(runDoc)) {
+    LogFire.log("override: failed to store claimed duty", 3);
+    return false;
   }
+  LogFire.log("override: claimed " + String(cleared.size()), 1);
+  return true;
 }

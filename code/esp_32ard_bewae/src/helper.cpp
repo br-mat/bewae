@@ -18,6 +18,14 @@
 #include <Helper.h>
 #include "LogFire.h"
 
+#include <connection.h>
+#if defined(BEWAE_WIFI_SSID)
+static constexpr const char* wifiSsid = BEWAE_WIFI_SSID;
+#else
+static constexpr const char* wifiSsid = ssid;
+#endif
+#undef ssid
+
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 //  HELPER     functions
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -34,14 +42,14 @@ void HelperBase::copy(int* src, int* dst, int len) {
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 // Convert normal decimal numbers to binary coded decimal
-byte  HelperBase::dec_bcd(byte val)
+uint8_t HelperBase::dec_bcd(uint8_t val)
 {
   return( (val/10*16) + (val%10) );
 }
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 // Convert binary coded decimal to normal decimal numbers
-byte  HelperBase::bcd_dec(byte val)
+uint8_t HelperBase::bcd_dec(uint8_t val)
 {
   return( (val/16*10) + (val%16) );
 }
@@ -54,7 +62,7 @@ byte  HelperBase::bcd_dec(byte val)
 //hour       --                   hours   -- byte
 //dayofweek  --         weekday as number -- byte
 //dayofmonrh --    day of month as number -- byte
-void HelperBase::set_time(byte second, byte minute, byte hour, byte dayOfWeek, byte dayOfMonth, byte month, byte year)
+void HelperBase::set_time(uint8_t second, uint8_t minute, uint8_t hour, uint8_t dayOfWeek, uint8_t dayOfMonth, uint8_t month, uint8_t year)
 {
   // sets time and date data to DS3231
   Wire.beginTransmission(DS3231_I2C_ADDRESS);
@@ -79,7 +87,7 @@ bool HelperBase::setTime(struct tm timeinfo)
   }
 
   Wire.beginTransmission(DS3231_I2C_ADDRESS);
-  byte status = Wire.endTransmission();
+  uint8_t status = Wire.endTransmission();
   if (status != 0) {
     LogFire.log("setTime: DS3231 not connected", 3);
     return false;
@@ -159,7 +167,7 @@ struct tm HelperBase::readTimeRTC()
   // set up transmission
   Wire.beginTransmission(DS3231_I2C_ADDRESS);
   Wire.write(0); // set DS3231 register pointer to 00h
-  byte status = Wire.endTransmission(); // check if the transmission was successful
+  uint8_t status = Wire.endTransmission(); // check if the transmission was successful
 
   int i = 0;
   while(status != 0){
@@ -297,7 +305,7 @@ bool HelperBase::connectWifi(){
   delay(WIFI_MODE_SETTLE_MS);
 
   LogFire.log("Connecting:", 1);
-  WiFi.begin(ssid, wifi_password);
+  WiFi.begin(wifiSsid, wifi_password);
 
   int tries = 0;
   while (WiFi.status() != WL_CONNECTED) {
@@ -398,8 +406,8 @@ DynamicJsonDocument HelperBase::readConfigFile(const char path[PATH_LENGTH]) {
 // Writes the specified DynamicJsonDocument to the file at the specified file path as a JSON file.
 // Returns true if the file was written successfully, false if the file path is invalid or if there is an error writing the file.
 bool HelperBase::writeConfigFile(DynamicJsonDocument jsonDoc, const char path[PATH_LENGTH]) {
-  if (path == nullptr) {
-    LogFire.log("writeConfigFile: null path", 3);
+  if (path == nullptr || jsonDoc.overflowed() || !jsonDoc.is<JsonObject>()) {
+    LogFire.log("writeConfigFile: invalid path or document", 3);
     return false;
   }
   DynamicJsonDocument oldFile_buff(CONF_FILE_SIZE);
@@ -435,6 +443,7 @@ bool HelperBase::writeConfigFile(DynamicJsonDocument jsonDoc, const char path[PA
   bool changed_hash = !(oldhash == newhash);
   // update & apppend hash
   jsonDoc["checksum"] = newhash;
+  if (jsonDoc.overflowed()) return false;
 
   /*
   Serial.print("OLDHash "); Serial.println(oldhash);
@@ -454,13 +463,50 @@ bool HelperBase::writeConfigFile(DynamicJsonDocument jsonDoc, const char path[PA
     newFile.close();
     return false;
   }
-  if (serializeJson(jsonDoc, newFile) == 0) {
+  if (serializeJson(jsonDoc, newFile) != measureJson(jsonDoc)) {
     LogFire.log("writeConfigFile: serialize failed for " + String(path), 3);
     newFile.close();
     return false;
   }
   newFile.close();
   LogFire.log("Updated: " + String(path), 1);
+  return true;
+}
+
+static const char* const runtimeBackupPath = RUNNING_FILE_PATH ".bak";
+static const char* const runtimeTempPath = RUNNING_FILE_PATH ".tmp";
+
+DynamicJsonDocument HelperBase::readRuntimeConfig() {
+  const char* path = SPIFFS.exists(RUNNING_FILE_PATH) ? RUNNING_FILE_PATH : runtimeBackupPath;
+  if (SPIFFS.exists(path)) {
+    DynamicJsonDocument doc = readConfigFile(path);
+    if (doc.containsKey("checksum") && !verifyChecksum(doc)) doc.clear();
+    return doc;
+  }
+
+  DynamicJsonDocument doc(CONF_FILE_SIZE);
+  doc.to<JsonObject>();
+  return doc;
+}
+
+bool HelperBase::writeRuntimeConfig(const DynamicJsonDocument& jsonDoc) {
+  if (jsonDoc.overflowed() || !writeConfigFile(jsonDoc, runtimeTempPath)) return false;
+
+  // Arduino File::close reports no error. Read back the staged bytes before
+  // replacing the live file so a partial flash write cannot start a pulse.
+  DynamicJsonDocument staged = readConfigFile(runtimeTempPath);
+  if (!verifyChecksum(staged)) return false;
+
+  // SPIFFS cannot rename over an existing destination. Keep the old file
+  // recoverable until the new one has its final name.
+  if (SPIFFS.exists(RUNNING_FILE_PATH)) {
+    if (SPIFFS.exists(runtimeBackupPath) && !SPIFFS.remove(runtimeBackupPath)) return false;
+    if (!SPIFFS.rename(RUNNING_FILE_PATH, runtimeBackupPath)) return false;
+  }
+  if (!SPIFFS.rename(runtimeTempPath, RUNNING_FILE_PATH)) return false;
+  if (SPIFFS.exists(runtimeBackupPath) && !SPIFFS.remove(runtimeBackupPath)) {
+    LogFire.log("runtime: could not remove backup", 2);
+  }
   return true;
 }
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -582,7 +628,7 @@ DynamicJsonDocument HelperBase::getJSONConfig(const char* server, int serverPort
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 // HTTP POST JSON payload to server, returns true on HTTP 200
-bool HelperBase::postJSON(const char* server, int serverPort, const char* serverPath, const String& payload) {
+bool HelperBase::postJSON(const char* server, int serverPort, const char* serverPath, const String& payload, String& response) {
   int max_retries = 3;
   int retries = 0;
   while (retries < max_retries) {
@@ -591,11 +637,12 @@ bool HelperBase::postJSON(const char* server, int serverPort, const char* server
     http.begin(serverAddress);
     http.addHeader("Content-Type", "application/json");
     int httpCode = http.POST(payload);
-    http.end();
-
     if (httpCode == HTTP_CODE_OK) {
+      response = http.getString();
+      http.end();
       return true;
     }
+    http.end();
     LogFire.log("postJSON: HTTP " + String(httpCode) + " from " + serverAddress, 2);
     retries++;
   }
@@ -611,12 +658,12 @@ String HelperBase::sha256(String content) {
   // Update the hasher with the content's data
   hasher.doUpdate(content.c_str(), content.length());
   // Prepare an array to hold the resulting hash
-  byte hash[SHA256_SIZE];
+  uint8_t hash[SHA256_SIZE];
   // Finalize the hash calculation and store it in the 'hash' array
   hasher.doFinal(hash);
   String result = "";
   // Convert each byte of the hash to a two-digit hexadecimal representation
-  for (byte i = 0; i < SHA256_SIZE; i++) {
+  for (uint8_t i = 0; i < SHA256_SIZE; i++) {
     // If the current byte's value is less than 0x10 (16 in decimal), add a leading '0'
     if (hash[i] < 0x10) {
       result += '0';
@@ -818,7 +865,7 @@ bool HelperBase::syncConfig(){
     }
   }
 
-  byte count = 0;
+  uint8_t count = 0;
   count += !HelperBase::updateConfig(DEVICE_CONFIG_PATH);
   count += !HelperBase::updateConfig(IRRIG_CONFIG_PATH);
   count += !HelperBase::updateConfig(SENS_CONFIG_PATH);
@@ -931,8 +978,8 @@ void Helper_config1_Board1v3838::shiftvalue(uint32_t val, uint8_t numBits, bool 
   }
 
   // Split the long value into two bytes
-  byte highByte = (val >> 8) & 0xFF;
-  byte lowByte = val & 0xFF;
+  uint8_t highByte = (val >> 8) & 0xFF;
+  uint8_t lowByte = val & 0xFF;
 
   shiftOut(Pins::DATA_SHFT, Pins::SH_CP_SHFT, MSBFIRST, highByte);
   shiftOut(Pins::DATA_SHFT, Pins::SH_CP_SHFT, MSBFIRST, lowByte);
@@ -1066,14 +1113,14 @@ void Helper_config1_Board1v3838::enablePeripherals() {
   digitalWrite(Pins::SW_3_3V, HIGH); digitalWrite(Pins::SW_SENS, HIGH);
   HWHelper.enableSensor();
   delay(50); // give shift register time to react
-  HWHelper.shiftvalue(0, max_groups, INVERT_SHIFTOUT);
+  HWHelper.shiftvalue(0, outputWidth, INVERT_SHIFTOUT);
 }
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 // Disable system
 void Helper_config1_Board1v3838::disablePeripherals() {
     digitalWrite(Pins::SW_3_3V, LOW); delay(25);
-    HWHelper.shiftvalue(0, max_groups, INVERT_SHIFTOUT);
+    HWHelper.shiftvalue(0, outputWidth, INVERT_SHIFTOUT);
     digitalWrite(Pins::SW_SENS, LOW);
     HWHelper.disableSensor();
 }
@@ -1161,8 +1208,8 @@ void Helper_config1_Board5v5::shiftvalue(uint32_t val, uint8_t numBits, bool inv
     val = ~val;  // Invert the value if the invert flag is set
   }
 
-  byte highByte = (val >> 8) & 0xFF;
-  byte lowByte = val & 0xFF;
+  uint8_t highByte = (val >> 8) & 0xFF;
+  uint8_t lowByte = val & 0xFF;
 
   shiftOut(Pins::DATA_SHFT, Pins::SH_CP_SHFT, MSBFIRST, highByte);
   shiftOut(Pins::DATA_SHFT, Pins::SH_CP_SHFT, MSBFIRST, lowByte);
@@ -1188,14 +1235,14 @@ void Helper_config1_Board5v5::system_sleep() {
 void Helper_config1_Board5v5::enablePeripherals() {
   digitalWrite(Pins::SW_3_3V, HIGH); digitalWrite(Pins::SW_SENS, HIGH);
   delay(50); // give shift register time to react
-  HWHelper.shiftvalue(0, max_groups, INVERT_SHIFTOUT);
+  HWHelper.shiftvalue(0, outputWidth, INVERT_SHIFTOUT);
 }
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 // Disable system
 void Helper_config1_Board5v5::disablePeripherals() {
     digitalWrite(Pins::SW_3_3V, LOW); delay(25);
-    HWHelper.shiftvalue(0, max_groups, INVERT_SHIFTOUT);
+    HWHelper.shiftvalue(0, outputWidth, INVERT_SHIFTOUT);
     digitalWrite(Pins::SW_SENS, LOW);
 }
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////

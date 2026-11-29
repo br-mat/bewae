@@ -7,6 +7,7 @@ import logging
 import os
 import tempfile
 import time
+from datetime import timezone
 import requests
 from influxdb_client import InfluxDBClient, Point, WritePrecision
 from influxdb_client.client.write_api import SYNCHRONOUS
@@ -169,6 +170,12 @@ from(bucket: {_flux_string(bucket)})
         client.close()
 
     blocks.sort(key=lambda block: block["time"])
+    if blocks:
+        first_time = blocks[0]["time"]
+        if first_time.tzinfo is None:
+            first_time = first_time.replace(tzinfo=timezone.utc)
+        if first_time.timestamp() - now_unix > 3 * 3600:
+            raise ValueError("The first forecast block is more than three hours away")
     return blocks[:limit]
 
 

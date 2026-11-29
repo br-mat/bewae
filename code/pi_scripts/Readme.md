@@ -148,7 +148,10 @@ from(bucket: "environment_forecast")
   |> sort(columns: ["_time"])
 ```
 
-The Python script then uses the first 8 valid 3-hour blocks.
+The first forecast block must start within three hours of the query. The eight
+retained blocks must be consecutive and spaced exactly three hours apart. When
+coverage is missing, a live run posts `wm = 1.0` for each configured group and
+exits with an error. A dry run exits with an error and leaves the data unchanged.
 
 ---
 

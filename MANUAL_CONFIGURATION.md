@@ -15,7 +15,9 @@ The ESP32 stores its configuration in the internal flash filesystem (SPIFFS). Fi
 | `sensorConfig.Json` | Sensor definitions |
 | `running.Json` | Runtime state (managed automatically) |
 
-The ESP32 polls the Raspberry Pi for updated versions of these files on each wake cycle and overwrites the local copies if the server version has changed.
+The ESP32 polls the Raspberry Pi on each wake, including while the master switch is off. It refreshes its local configuration before evaluating the switches or accepting a Water Now request.
+
+Before each pulse, the ESP32 commits the group's remaining duty to `running.Json`. A failed write skips the pulse. After a reset, the device resumes from the saved remainder, so a pulse interrupted by power loss may deliver less water than requested.
 
 ---
 
@@ -45,7 +47,7 @@ Controls the device identity and system switches.
 
 ## plantConfig.Json
 
-Defines irrigation groups. Each key is a numeric group index.
+Defines irrigation groups. Keep each numeric group key stable so pending Water Now requests and saved runtime duty stay associated with the same group.
 
 ```json
 {
@@ -69,7 +71,7 @@ Defines irrigation groups. Each key is a numeric group index.
 |---|---|---|
 | `pn` | string | Group name |
 | `ps` | bool | Active state — 1 to include in watering cycles |
-| `pp` | array | Virtual pin numbers mapped to valve/pump outputs |
+| `pp` | array | Virtual pin numbers mapped to valve/pump outputs. Every pin must be supported by the selected board driver. |
 | `pw` | int | Watering duration in seconds per cycle |
 | `wt` | int | Timetable — 24-bit integer, each bit is one hour (bit 0 = midnight) |
 | `pls` | int | Plant size (informational, used for ET scaling) |
@@ -140,21 +142,18 @@ sensor would look alive but frozen.
 
 ## Virtual Pins (vpins)
 
-Virtual pins are output channels mapped through the shift register (74HC595). The mapping depends on the board version:
+Virtual pins map to shift-register outputs. The Board 5v5 and Board 1v3838 firmware drivers support pin numbers 0–15. Use only pins connected to valve or pump outputs on your hardware. One unsupported pin disables the entire group.
 
-- **Board 5**: up to 8 outputs per shift register chain, expandable
-- Pin 0 is the first output, pin N−1 is the last
-
-Multiple groups can share the same vpin (e.g. a pump shared by several valve groups). The firmware ensures only one group is active at a time.
+Groups can share an output such as a pump. Each pulse starts only after every output in the group has been off for at least the greater of `SOLENOID_COOLDOWN` and `DRIVER_COOLDOWN`. The same minimum applies from startup.
 
 ---
 
 ## connection.h — Network & Service Settings
 
-Edit `src/connection.h` to set credentials. All values can be overridden via `platformio.ini` build flags without touching the file directly.
+Edit `src/connection.h` to set credentials. Values in the template can also be set via `platformio.ini` build flags. Existing headers that define `ssid` still work.
 
 ```cpp
-#define ssid           "your-wifi-ssid"
+#define BEWAE_WIFI_SSID "your-wifi-ssid"
 #define wifi_password  "your-wifi-password"
 #define SERVER         "192.168.1.x"     // Raspberry Pi IP
 #define NODERED_PORT   1880              // Node-RED port
@@ -183,6 +182,7 @@ Key constants in `src/config.h` that affect system behaviour:
 | `max_active_time_sec` | `50` | Hard limit for solenoid on-time (seconds) |
 | `measure_intervall` | `600000` | Sensor measurement interval (ms, default 10 min) |
 | `SOLENOID_COOLDOWN` | `30000` | Minimum time between valve activations (ms) |
+| `DRIVER_COOLDOWN` | `50000` | Minimum time between driver activations (ms) |
 | `INVERT_SHIFTOUT` | `true` | Set true for negative-logic (optocoupler) relay boards |
 | `PUBDATA` | `true` | Enable InfluxDB publishing |
 | `DEBUG` | `1` | Enable serial debug output |
