@@ -111,7 +111,9 @@ function readConfig() {
     try {
         raw = fs.readFileSync(configPath, 'utf8');
     } catch (error) {
-        if (error.code === 'ENOENT' && (route === saveRoute || route === fullRoute)) return {};
+        if (error.code === 'ENOENT' && [saveRoute, fullRoute, '/bewae/get-config', '/bewae/get-ts'].includes(route)) {
+            return {};
+        }
         throw error;
     }
     const config = JSON.parse(raw);
@@ -150,6 +152,23 @@ function addLegacyIds(config) {
     }
 }
 
+// Weather updates and request claims have their own write paths. Neither should invalidate a UI edit.
+function editableRevision(config) {
+    const editable = Object.entries(config).map(([name, device]) => {
+        if (!isObject(device)) return [name, device];
+        const { _ts, overrideConfig, ...fields } = device;
+        if (isObject(fields.plantConfig)) {
+            fields.plantConfig = Object.entries(fields.plantConfig).map(([key, group]) => {
+                if (!isObject(group)) return [key, group];
+                const { wm, ...plant } = group;
+                return [key, plant];
+            });
+        }
+        return [name, fields];
+    });
+    return '"' + crypto.createHash('sha256').update(JSON.stringify(editable)).digest('hex') + '"';
+}
+
 function saveConfig(current) {
     if (!isObject(body)) fail(400, 'Config must be a JSON object');
     for (const [deviceName, device] of Object.entries(body)) {
@@ -160,6 +179,14 @@ function saveConfig(current) {
             if (groupKey === 'checksum') continue;
             if (!isObject(group)) fail(400, 'Invalid plant group');
             const previousGroup = previous && own(previous.plantConfig, groupKey);
+            const pins = own(group, 'pp');
+            // Leave legacy groups editable without rewriting their existing wiring.
+            if (!previousGroup || JSON.stringify(pins) !== JSON.stringify(own(previousGroup, 'pp'))) {
+                if (!Array.isArray(pins) || !pins.length || !pins.every(pin => Number.isInteger(pin) && pin >= 0 && pin < 32)
+                    || new Set(pins).size !== pins.length) {
+                    fail(400, 'Enter distinct whole-number output channels from 0 to 31');
+                }
+            }
             const wm = own(previousGroup, 'wm');
             if (wm !== undefined) group.wm = wm;
             const queued = previous && own(previous.overrideConfig, groupKey);
@@ -258,18 +285,46 @@ try {
     let config = readConfig();
     addLegacyIds(config);
     switch (route) {
-        case saveRoute:
+        case saveRoute: {
+            const expected = msg.req?.headers?.['if-match'];
+            if (expected !== undefined && expected !== editableRevision(config)) {
+                fail(412, 'Configuration changed elsewhere. Review the latest values and retry.');
+            }
             config = saveConfig(config);
             replaceConfig(config);
             msg.payload = config;
+            msg.headers = { ETag: editableRevision(config), 'Cache-Control': 'no-store' };
             break;
+        }
         case fullRoute:
             msg.payload = config;
+            msg.headers = { ETag: editableRevision(config), 'Cache-Control': 'no-store' };
             break;
         case '/bewae/get-config': {
             const { deviceName, fileType } = msg.req.query;
+            if (deviceName === undefined && fileType === undefined) {
+                msg.payload = config;
+                break;
+            }
             const device = own(config, deviceName);
-            msg.payload = fileType ? own(device, fileType) || {} : deviceName ? device || {} : config;
+            if (!isObject(device)) fail(404, 'Device not found');
+            if (!fileType) {
+                msg.payload = device;
+                break;
+            }
+            msg.headers = { 'Cache-Control': 'no-store' };
+            const slice = own(device, fileType);
+            if (fileType === 'overrideConfig' && slice === undefined) {
+                msg.payload = {};
+            } else if (!isObject(slice)) {
+                fail(404, 'Configuration section not found');
+            } else if (['plantConfig', 'sensorConfig'].includes(fileType) && !Object.keys(slice).length) {
+                // The SPIFFS checksum is reserved metadata that older firmware also skips.
+                // A checksum of {} gives it an explicit empty list without erasing config on an old server's bare {}.
+                msg.payload = { checksum: crypto.createHash('sha256').update('{}').digest('hex') };
+            } else {
+                msg.payload = slice;
+            }
             break;
         }
         case '/bewae/get-ts': {

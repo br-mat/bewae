@@ -3,26 +3,27 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Bewae V3</title>
+  <title>Bewae · Irrigation</title>
   <style>
   :root {
-    --primary: #6b21a8;
-    --primary-light: #a855f7;
-    --primary-bg: rgba(107, 33, 168, 0.06);
-    --accent: #f59e0b;
-    --success: #22c55e;
-    --danger: #ef4444;
-    --text: #1e293b;
-    --text-muted: #64748b;
-    --bg: #f8fafc;
+    --primary: #215b42;
+    --primary-light: #38775a;
+    --primary-bg: #eaf3ed;
+    --accent: #f5d693;
+    --success: #216345;
+    --danger: #aa3d34;
+    --text: #172c23;
+    --text-muted: #4b6257;
+    --bg: #f3f6f2;
     --card: #ffffff;
-    --border: #e2e8f0;
-    --radius: 8px;
-    --shadow: 0 1px 3px rgba(0,0,0,0.08);
-    --shadow-md: 0 4px 6px rgba(0,0,0,0.1);
+    --border: #dbe5dd;
+    --radius: 12px;
+    --shadow: 0 1px 2px rgba(23,44,35,0.06);
+    --shadow-md: 0 4px 12px rgba(23,44,35,0.1);
   }
 
   *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  [hidden] { display: none !important; }
 
   body {
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -34,42 +35,54 @@
   /* ── Layout ─────────────────────────────────────────────── */
   .app {
     display: grid;
-    grid-template-columns: 200px 1fr;
-    grid-template-rows: 52px 1fr;
+    grid-template-columns: 180px minmax(0, 1fr);
+    grid-template-rows: 72px 1fr;
     min-height: 100vh;
   }
 
   .header {
     grid-column: 1 / -1;
-    background: var(--primary);
-    color: white;
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
     display: flex;
     align-items: center;
+    gap: 20px;
     padding: 0 24px;
-    font-size: 1.15rem;
-    font-weight: 600;
     position: sticky;
     top: 0;
     z-index: 10;
   }
 
+  .brand { font-size: 1.35rem; font-weight: 750; color: var(--primary); }
+  .header-controls { margin-left: auto; display: flex; align-items: center; gap: 16px; min-width: 0; }
+  .header-device { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .header-device select { min-width: 0; max-width: 240px; width: 100%; }
+  .header-master { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; font-weight: 650; }
+  .header-master .toggle { flex: 0 0 40px; }
+
   .sidebar {
     background: var(--card);
     border-right: 1px solid var(--border);
-    padding: 12px 0;
+    padding: 16px 10px;
     position: sticky;
-    top: 52px;
-    height: calc(100vh - 52px);
+    top: 72px;
+    height: calc(100vh - 72px);
   }
 
   .nav-item {
     display: block;
-    padding: 10px 20px;
+    width: 100%;
+    padding: 10px 12px;
+    margin-bottom: 4px;
     color: var(--text);
-    text-decoration: none;
+    background: transparent;
+    border: 0;
+    border-radius: 8px;
     font-size: 0.9rem;
+    font-family: inherit;
+    font-weight: 600;
+    text-align: left;
     cursor: pointer;
-    border-left: 3px solid transparent;
     transition: background 150ms;
   }
 
@@ -79,12 +92,10 @@
     background: var(--primary-bg);
     color: var(--primary);
     font-weight: 600;
-    border-left-color: var(--primary);
   }
 
   .main {
-    padding: 24px 28px;
-    overflow-y: auto;
+    padding: 28px clamp(16px, 3vw, 44px);
   }
 
   /* ── Cards ──────────────────────────────────────────────── */
@@ -98,7 +109,7 @@
   }
 
   .card h2 {
-    font-size: 1.15rem;
+    font-size: 1.35rem;
     margin-bottom: 14px;
     color: var(--primary);
   }
@@ -139,12 +150,15 @@
   .readonly-cell { color: var(--text-muted); font-style: italic; }
 
   /* ── Click-to-edit cells ───────────────────────────────── */
-  .cell-val { cursor: pointer; padding: 2px 4px; border-radius: 4px; min-width: 20px; display: block; }
-  .cell-val:hover { background: rgba(107,33,168,0.08); }
+  .cell-val, .chip-display {
+    min-width: 20px; padding: 4px; border: 0; border-radius: 4px; background: transparent;
+    font: inherit; color: inherit; text-align: left; cursor: pointer;
+  }
+  .cell-val:hover { background: var(--primary-bg); }
   .cell-input {
     width: 100%; padding: 4px 6px; border: 1px solid var(--primary-light);
     border-radius: 4px; font-size: 0.8125rem; outline: none;
-    box-shadow: 0 0 0 2px rgba(168,85,247,0.15);
+    box-shadow: 0 0 0 2px var(--primary-bg);
   }
   .cell-input-num { width: 70px; }
 
@@ -229,7 +243,7 @@
   }
   td select.cell-dropdown:focus {
     border-color: var(--primary-light);
-    box-shadow: 0 0 0 2px rgba(168,85,247,0.15);
+    box-shadow: 0 0 0 2px var(--primary-bg);
     outline: none;
   }
 
@@ -285,7 +299,7 @@
   .field input:focus, .field select:focus {
     outline: none;
     border-color: var(--primary-light);
-    box-shadow: 0 0 0 3px rgba(168,85,247,0.1);
+    box-shadow: 0 0 0 3px var(--primary-bg);
   }
 
   .hint { font-size: 0.72rem; color: var(--text-muted); }
@@ -316,6 +330,8 @@
 
   .toggle input:checked + .track { background: var(--primary); }
   .toggle input:checked + .track::before { transform: translateX(18px); }
+  :focus-visible, .toggle input:focus-visible + .track { outline: 2px solid var(--primary); outline-offset: 3px; }
+  .toggle input:disabled + .track { opacity: 0.55; cursor: default; }
 
   /* ── Device bar ─────────────────────────────────────────── */
   .device-bar {
@@ -325,7 +341,7 @@
     flex-wrap: wrap;
   }
 
-  .device-bar select, .device-bar input {
+  .header-device select, .device-bar input {
     padding: 7px 10px;
     border: 1px solid var(--border);
     border-radius: var(--radius);
@@ -377,137 +393,173 @@
   .override-row:last-child { border-bottom: none; }
   .override-name { font-weight: 500; min-width: 120px; }
   .override-duration { width: 70px; padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 0.85rem; }
-  .override-duration:focus { outline: none; border-color: var(--primary-light); box-shadow: 0 0 0 2px rgba(168,85,247,0.15); }
-  .override-pending { color: var(--accent); font-size: 0.8rem; font-weight: 600; }
+  .override-duration:focus { border-color: var(--primary-light); box-shadow: 0 0 0 2px var(--primary-bg); }
+  .override-pending { color: #73510d; background: #fcf0ce; border-radius: 12px; padding: 2px 8px; font-size: 0.8rem; font-weight: 650; }
+  .zone-water { white-space: nowrap; }
+  .zone-water .btn { background: var(--primary-bg); color: var(--primary); }
+  .section { max-width: 1280px; margin-inline: auto; }
+  .form-card > summary { font-weight: 650; cursor: pointer; }
+  .form-card[open] > summary { margin-bottom: 16px; }
+  .watering-help { margin-top: 14px; font-size: 0.85rem; }
+  .watering-help summary { color: var(--primary); font-weight: 650; cursor: pointer; }
+  .watering-help p { max-width: 70ch; margin-top: 8px; }
 
   /* ── Sections ───────────────────────────────────────────── */
   .section { display: none; }
   .section.active { display: block; }
+  .main[data-config-pending] > .section { display: none; }
+  #config-retry { margin-top: 8px; }
 
   @media (max-width: 768px) {
-    .app { grid-template-columns: 1fr; }
-    .sidebar { display: none; }
+    .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 64px auto 1fr; }
+    .header { gap: 10px; padding: 0 14px; }
+    .header-controls { gap: 10px; }
+    .header-device { gap: 0; }
+    .header-device > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .sidebar { display: flex; gap: 4px; border-right: 0; border-bottom: 1px solid var(--border); top: 64px; height: auto; padding: 6px 8px; z-index: 9; }
+    .nav-item { flex: 1; width: auto; margin: 0; text-align: center; padding: 8px 4px; }
     .main { padding: 14px; }
+    .card { padding: 16px; }
     .form-grid { grid-template-columns: 1fr; }
     .detail-grid { grid-template-columns: 1fr; }
-    .override-row { flex-direction: column; align-items: flex-start; gap: 6px; }
+    .override-row { flex-wrap: wrap; gap: 8px; }
+    .override-name { width: 100%; }
+    .zone-table-wrap { border: 0; overflow: visible; }
+    #plantTable, #plantTable tbody { display: block; }
+    #plantTable thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    #plantTable tr[data-zone] {
+      display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 4px 10px; border: 1px solid var(--border); border-radius: 12px; padding: 10px;
+      margin-top: 10px; background: var(--bg);
+    }
+    #plantTable tr[data-zone] td { padding: 4px; border: 0; background: transparent; }
+    #plantTable td[data-label]::before { content: attr(data-label); display: block; font-size: 0.72rem; color: var(--text-muted); font-weight: 650; }
+    #plantTable td[data-field="pn"] { grid-column: 1 / -1; grid-row: 1; font-weight: 700; font-size: 1rem; }
+    #plantTable td[data-field="wt"] { grid-column: 1 / -1; }
+    #plantTable tr.detail-row.open { display: block; }
+    #plantTable tr.detail-row td { display: block; }
+    #plantTable .zone-water { justify-self: end; }
   }
   </style>
 </head>
 <body>
 <div class="app">
-  <header class="header">Bewae V3</header>
-
-  <nav class="sidebar">
-    <a class="nav-item active" data-section="welcome">Welcome</a>
-    <a class="nav-item" data-section="device">Device</a>
-    <a class="nav-item" data-section="irrigation">Irrigation</a>
-    <a class="nav-item" data-section="sensors">Sensors</a>
-    <a class="nav-item" data-section="waternow">Water Now</a>
-  </nav>
-
-  <main class="main">
-    <!-- Welcome -->
-    <div id="welcome" class="section active">
-      <div class="card">
-        <h2>Welcome</h2>
-        <p style="margin-bottom:14px;">Select a device to configure your irrigation system.</p>
-        <div class="device-bar">
-          <select id="devices"></select>
-          <input type="text" id="newDeviceName" placeholder="New device name">
-          <button class="btn btn-success btn-sm" onclick="addDevice()">Add</button>
-          <button class="btn btn-danger btn-sm" onclick="deleteDevice()">Delete</button>
-        </div>
+  <header class="header">
+    <span class="brand">Bewae</span>
+    <div class="header-controls">
+      <label class="header-device"><span>Device</span> <select id="devices" disabled></select></label>
+      <div class="header-master">
+        <label for="main">Master</label>
+        <label class="toggle"><input type="checkbox" id="main" disabled><span class="track"></span></label>
       </div>
     </div>
+  </header>
 
+  <nav class="sidebar" aria-label="Dashboard">
+    <button type="button" class="nav-item active" data-section="irrigation" aria-current="page">Irrigation</button>
+    <button type="button" class="nav-item" data-section="waternow">Manual watering</button>
+    <button type="button" class="nav-item" data-section="sensors">Sensors</button>
+    <button type="button" class="nav-item" data-section="device">Device</button>
+  </nav>
+
+  <main class="main" data-config-pending>
+    <div class="card" id="config-load">
+      <p id="config-load-message" role="status">Loading configuration…</p>
+      <button type="button" class="btn btn-primary" id="config-retry" hidden>Retry</button>
+    </div>
     <!-- Irrigation -->
-    <div id="irrigation" class="section">
+    <div id="irrigation" class="section active">
       <div class="card">
         <h2>Irrigation</h2>
-        <div class="table-wrap">
-          <table id="plantTable">
-            <thead><tr>
-              <th></th><th>Plant Name</th><th>Water (s)</th>
-              <th>Schedule</th><th>vPins</th><th>Weather &times;</th><th>Active</th><th></th>
+        <p id="irrigation-empty" class="hint" hidden>No watering groups yet.</p>
+        <div class="table-wrap zone-table-wrap">
+          <table id="plantTable" aria-label="Watering groups" role="table">
+            <thead role="rowgroup"><tr role="row">
+              <th scope="col" aria-label="Group details"></th><th scope="col">Zone</th><th scope="col">Base time (s)</th>
+              <th scope="col">Schedule</th><th scope="col">Outputs</th><th scope="col" aria-describedby="adjustment-hint">Adjustment &times;</th><th scope="col">Active</th><th scope="col" aria-label="Manual watering"></th><th scope="col" aria-label="Delete group"></th>
             </tr></thead>
-            <tbody></tbody>
+            <tbody role="rowgroup"></tbody>
           </table>
         </div>
+        <details class="watering-help">
+          <summary>How to set watering time</summary>
+          <p>Start at 100% demand. Measure what the outlet delivers during a timed run. If it delivers 100 mL in 10 seconds, set a 30-second base time to deliver 300 mL at a 1.0&times; adjustment. Then select the hours the zone should water.</p>
+          <p id="adjustment-hint">The Pi combines the forecast, rain exposure, and demand scale into an adjustment. At 0.7&times;, a tomato zone set to 30 seconds runs for 21 seconds and an oregano zone set to 10 seconds runs for 7. An adjustment of 0 skips the scheduled run.</p>
+        </details>
       </div>
 
-      <div class="card">
-        <h3>Add Plant Group</h3>
+      <details class="card form-card">
+        <summary>Add watering group</summary>
         <div class="form-grid">
           <div class="field">
-            <label for="pn">Plant Name</label>
+            <label for="pn">Zone name</label>
             <input type="text" id="pn" maxlength="20" required>
           </div>
           <div class="field">
-            <label for="pw">Water Time (s)</label>
-            <input type="number" id="pw" min="0" value="10">
+            <label for="pw">Base time (seconds)</label>
+            <input type="number" id="pw" min="0" value="10" aria-describedby="base-time-hint">
+            <span id="base-time-hint" class="hint">Seconds per scheduled run at a 1.0&times; adjustment. Set this for the amount of water the zone needs.</span>
           </div>
           <div class="field">
-            <label>Schedule (hours)</label>
+            <label for="wt-btn">Schedule (hours)</label>
             <div class="sched-picker">
-              <button type="button" class="sched-btn" id="wt-btn">
+              <button type="button" class="sched-btn" id="wt-btn" aria-expanded="false" aria-controls="wt-grid" aria-describedby="schedule-hint">
                 <span id="wt-label">Select hours</span>
                 <span class="arrow">&#9660;</span>
               </button>
               <div class="sched-drop" id="wt-grid"></div>
             </div>
-            <span class="hint">Click to pick hours</span>
+            <span id="schedule-hint" class="hint">Select 7 and 18 for runs at 07:00 and 18:00. Leave empty for manual runs only.</span>
           </div>
           <div class="field">
-            <label for="pp">vPins</label>
-            <input type="text" id="pp" placeholder="0,5">
+            <label for="pp">Output channels</label>
+            <input type="text" id="pp" placeholder="0,1" aria-describedby="output-hint">
+            <span id="output-hint" class="hint">Separate your board’s logical channels with commas. On the GPIO profile, 0,1 selects the pump and valve 1.</span>
           </div>
           <div class="field">
-            <label>Active</label>
+            <label for="ps">Active</label>
             <label class="toggle">
-              <input type="checkbox" id="ps" checked>
+              <input type="checkbox" id="ps" checked aria-describedby="zone-active-hint">
               <span class="track"></span>
             </label>
+            <span id="zone-active-hint" class="hint">Allow this zone to run on its schedule or accept a manual request.</span>
           </div>
         </div>
         <details style="margin-top:14px;">
-          <summary style="cursor:pointer; font-weight:600; font-size:0.9rem; color:var(--text-muted);">Auto-Watering Settings</summary>
+          <summary style="cursor:pointer; font-weight:600; font-size:0.9rem; color:var(--text-muted);">Weather and soil settings</summary>
           <div class="form-grid" style="margin-top:10px;">
             <div class="field">
-              <label for="kc">Crop Coefficient</label>
-              <input type="number" id="kc" min="0.1" max="2.0" step="0.05" value="1.0">
-              <span class="hint">Tomatoes ~1.05, herbs ~0.7, succulents ~0.3</span>
-            </div>
-            <div class="field">
-              <label>Under Roof</label>
+              <label for="ignore_rain">Under roof</label>
               <label class="toggle">
-                <input type="checkbox" id="ignore_rain">
+                <input type="checkbox" id="ignore_rain" aria-describedby="under-roof-hint">
                 <span class="track"></span>
               </label>
-              <span class="hint">Enable if rain doesn't reach this plant</span>
+              <span id="under-roof-hint" class="hint">Turn on if rain cannot reach the zone. The forecast still adjusts for drying conditions.</span>
             </div>
             <div class="field">
-              <label for="moisture_sensor">Soil Sensor Field</label>
-              <input type="text" id="moisture_sensor" placeholder="e.g. moisture">
-              <span class="hint">InfluxDB field name. Leave empty if none.</span>
+              <label for="moisture_sensor">Soil moisture field (optional)</label>
+              <input type="text" id="moisture_sensor" placeholder="e.g. tomato_moisture" aria-describedby="soil-field-hint">
+              <span id="soil-field-hint" class="hint">With datalogging on, copy the calibrated sensor’s field name from Sensors. Two valid recent readings above the Pi’s wet threshold can skip watering. Leave blank for forecast-only watering.</span>
             </div>
             <div class="field">
-              <label for="pls">Plant Size</label>
+              <label for="pls">Demand scale (%)</label>
               <div class="mini-slider">
-                <input type="range" id="pls" min="0" max="100" value="50">
-                <span class="slider-label" id="pls-label">50%</span>
+                <input type="range" id="pls" min="0" max="100" value="100" aria-describedby="demand-scale-hint">
+                <span class="slider-label" id="pls-label">100%</span>
               </div>
+              <span id="demand-scale-hint" class="hint">Use 100% as a starting point. Lower it for young plants that need less water. At 50%, the forecast demand is halved before limits apply.</span>
             </div>
             <div class="field">
-              <label for="pts">Pot Size</label>
-              <input type="number" id="pts" min="0" step="0.1" value="1.0">
+              <label for="pts">Pot size (record only)</label>
+              <input type="number" id="pts" min="0" step="0.1" value="1.0" aria-describedby="pot-size-hint">
+              <span id="pot-size-hint" class="hint">Saved with the zone for reference. Use base time and demand scale to adjust watering.</span>
             </div>
           </div>
         </details>
         <div style="margin-top:14px;">
-          <button class="btn btn-success" onclick="addItem(plantCfg)">Add Plant</button>
+          <button class="btn btn-success" onclick="addItem(plantCfg)">Add group</button>
         </div>
-      </div>
+      </details>
     </div>
 
     <!-- Sensors -->
@@ -517,8 +569,8 @@
         <div class="table-wrap">
           <table id="sensorTable">
             <thead><tr>
-              <th>Sensor Name</th><th>Mode</th><th>Field</th><th>vPin</th>
-              <th>High Limit</th><th>Low Limit</th><th>Active</th><th></th>
+              <th>Sensor Name</th><th>Mode</th><th>Field</th><th>Pin</th>
+              <th>Dry value</th><th>Wet value</th><th>Active</th><th></th>
             </tr></thead>
             <tbody></tbody>
           </table>
@@ -534,7 +586,7 @@
           </div>
           <div class="field">
             <label for="sm">Mode</label>
-            <select id="sm">
+            <select id="sm" aria-describedby="sensor-mode-hint">
               <option value="bmetemp">BME280 Temperature</option>
               <option value="bmehum">BME280 Humidity</option>
               <option value="bmepress">BME280 Pressure</option>
@@ -542,31 +594,35 @@
               <option value="analog">Analog</option>
               <option value="vanalog">V Analog (legacy MUX board only)</option>
             </select>
-            <span class="hint">How the sensor is read (hardware interface)</span>
+            <span id="sensor-mode-hint" class="hint">Choose the hardware reading you want, such as BME280 temperature or Analog for a moisture probe.</span>
           </div>
           <div class="field">
             <label for="sf">Field</label>
-            <input type="text" id="sf" placeholder="e.g. temperature">
-            <span class="hint">InfluxDB field name for this sensor's data</span>
+            <input type="text" id="sf" placeholder="e.g. tomato_moisture" aria-describedby="sensor-field-hint">
+            <span id="sensor-field-hint" class="hint">Give the reading a unique InfluxDB field name. Use that exact name to link a soil sensor to a zone.</span>
           </div>
           <div class="field">
-            <label for="sp">vPin</label>
-            <input type="number" id="sp" min="0">
+            <label for="sp">Input pin or channel</label>
+            <input type="number" id="sp" min="0" aria-describedby="sensor-pin-hint">
+            <span id="sensor-pin-hint" class="hint">Use the GPIO for Analog or the MUX channel for V Analog. BME280 and Soil Temperature use the board’s fixed wiring.</span>
           </div>
           <div class="field">
-            <label for="hl">High Limit</label>
-            <input type="number" id="hl">
+            <label for="hl">Dry calibration (high)</label>
+            <input type="number" id="hl" aria-describedby="dry-limit-hint">
+            <span id="dry-limit-hint" class="hint">Enter the raw reading in dry soil for 0% moisture. Leave both limits at 0 to log raw readings first.</span>
           </div>
           <div class="field">
-            <label for="ll">Low Limit</label>
-            <input type="number" id="ll">
+            <label for="ll">Wet calibration (low)</label>
+            <input type="number" id="ll" aria-describedby="wet-limit-hint">
+            <span id="wet-limit-hint" class="hint">Enter the raw reading in wet soil for 100% moisture. It must be lower than the dry reading.</span>
           </div>
           <div class="field">
-            <label>Active</label>
+            <label for="ss">Active</label>
             <label class="toggle">
-              <input type="checkbox" id="ss" checked>
+              <input type="checkbox" id="ss" checked aria-describedby="sensor-active-hint">
               <span class="track"></span>
             </label>
+            <span id="sensor-active-hint" class="hint">Include this sensor when the device collects readings.</span>
           </div>
           <div class="field full">
             <button class="btn btn-success" onclick="addItem(sensorCfg)">Add Sensor</button>
@@ -581,49 +637,55 @@
         <h2>Device Settings</h2>
         <div class="form-grid">
           <div class="field full">
-            <label for="dn">Device Name</label>
+            <label for="dn">Display name</label>
             <input type="text" id="dn">
+            <span id="device-id" class="hint" hidden></span>
           </div>
           <div class="field">
-            <label>Master Switch</label>
+            <label for="mssr">Datalogging</label>
             <label class="toggle">
-              <input type="checkbox" id="main">
+              <input type="checkbox" id="mssr" aria-describedby="datalogging-hint">
               <span class="track"></span>
             </label>
+            <span id="datalogging-hint" class="hint">Collect active sensor readings and publish them to InfluxDB.</span>
           </div>
           <div class="field">
-            <label>Datalogging</label>
+            <label for="irig">Irrigation system</label>
             <label class="toggle">
-              <input type="checkbox" id="mssr">
+              <input type="checkbox" id="irig" aria-describedby="irrigation-switch-hint">
               <span class="track"></span>
             </label>
-          </div>
-          <div class="field">
-            <label>Irrigation System</label>
-            <label class="toggle">
-              <input type="checkbox" id="irig">
-              <span class="track"></span>
-            </label>
+            <span id="irrigation-switch-hint" class="hint">Allow schedules and manual watering when Master is on.</span>
           </div>
           <div class="field full">
             <button class="btn btn-success" onclick="saveDeviceConfig()">Save Configuration</button>
           </div>
         </div>
       </div>
+      <div class="card">
+        <h2>Manage devices</h2>
+        <div class="device-bar">
+          <input type="text" id="newDeviceName" placeholder="New device ID" aria-label="New device ID" aria-describedby="device-id-hint">
+          <button class="btn btn-success" onclick="addDevice()">Add device</button>
+          <button class="btn btn-danger" id="delete-device" onclick="deleteDevice()">Remove selected device</button>
+        </div>
+        <p id="device-id-hint" class="hint">Use the device ID set in its firmware so it can fetch these settings.</p>
+      </div>
     </div>
 
-    <!-- Water Now -->
+    <!-- Manual watering -->
     <div id="waternow" class="section">
       <div class="card">
-        <h2>Water Now</h2>
-        <p class="hint" style="margin-bottom:14px;">Queue manual watering for the next device wake with irrigation enabled.</p>
-        <div id="overrideList"></div>
+        <h2>Manual watering</h2>
+        <p id="waternow-status" class="hint" style="margin-bottom:14px;"></p>
+        <p id="waternow-sync" class="hint" role="status" hidden>Could not refresh request status.</p>
+        <div id="overrideList" aria-live="polite"></div>
       </div>
     </div>
   </main>
 </div>
 
-<div id="toast" class="toast"></div>
+<div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <script>
 /* ═══════════════════════════════════════════════════════════════
@@ -633,30 +695,32 @@
 
 var API_GET  = '/bewae/get-backendconfig-full';
 var API_SAVE = '/bewae/save-backendconfig-full';
+var API_SLICE = '/bewae/get-config';
 var API_QUEUE = '/bewae/queue-override';
 var API_CANCEL = '/bewae/cancel-override';
 var PI_FIELDS = ['wm'];
 var configData = null;
+var configRevision = null;
 var pendingMutation = Promise.resolve();
+var refreshingOverrides = false;
 
 /* ── Column definitions ────────────────────────────────────── */
 
 var plantCfg = {
   tableId: 'plantTable', dataKey: 'plantConfig',
   columns: [
-    { key: 'pn',  type: 'string',    editable: true,  widget: 'click-text' },
-    { key: 'pw',  type: 'number',    editable: true,  widget: 'click-number' },
-    { key: 'wt',  type: 'timetable', editable: true,  widget: 'chips' },
-    { key: 'pp',  type: 'array',     editable: true,  widget: 'click-text' },
-    { key: 'wm',  type: 'readonly',  editable: false, widget: 'badge' },
-    { key: 'ps',  type: 'number',    editable: true,  widget: 'toggle' }
+    { key: 'pn', type: 'string',    widget: 'click-text',   label: 'Zone name' },
+    { key: 'pw', type: 'number',    widget: 'click-number', label: 'Base time (s)', hint: 'base-time-hint' },
+    { key: 'wt', type: 'timetable', widget: 'chips',        label: 'Schedule', hint: 'schedule-hint' },
+    { key: 'pp', type: 'array',     widget: 'click-text',   label: 'Outputs', hint: 'output-hint' },
+    { key: 'wm', type: 'readonly',  widget: 'badge',        label: 'Adjustment ×' },
+    { key: 'ps', type: 'number',    widget: 'toggle',       label: 'Active', hint: 'zone-active-hint' }
   ],
   detailColumns: [
-    { key: 'kc',              type: 'number',  editable: true, widget: 'click-float', attrs: { step: 0.05, min: 0.1, max: 2.0 }, label: 'Crop Coeff.' },
-    { key: 'ignore_rain',     type: 'boolean', editable: true, widget: 'toggle',      label: 'Under Roof' },
-    { key: 'moisture_sensor', type: 'string',  editable: true, widget: 'click-text',  label: 'Soil Sensor' },
-    { key: 'pls',             type: 'number',  editable: true, widget: 'slider', attrs: { min: 0, max: 100 }, label: 'Plant Size' },
-    { key: 'pts',             type: 'number',  editable: true, widget: 'click-float', attrs: { step: 0.1, min: 0 }, label: 'Pot Size' }
+    { key: 'ignore_rain', type: 'boolean', widget: 'toggle', label: 'Under roof', hint: 'under-roof-hint' },
+    { key: 'moisture_sensor', type: 'string', widget: 'click-text', label: 'Soil moisture field (optional)', hint: 'soil-field-hint' },
+    { key: 'pls', type: 'number', widget: 'slider', attrs: { min: 0, max: 100 }, label: 'Demand scale (%)', hint: 'demand-scale-hint' },
+    { key: 'pts', type: 'number', widget: 'click-float', attrs: { step: 0.1, min: 0 }, label: 'Pot size (record only)', hint: 'pot-size-hint' }
   ]
 };
 
@@ -664,7 +728,7 @@ var sensorCfg = {
   tableId: 'sensorTable', dataKey: 'sensorConfig',
   columns: [
     { key: 'sn', type: 'string', editable: true, widget: 'click-text' },
-    { key: 'sm', type: 'string', editable: true, widget: 'dropdown', options: [
+    { key: 'sm', type: 'string', editable: true, widget: 'dropdown', hint: 'sensor-mode-hint', options: [
       { value: 'bmetemp', label: 'BME Temp' },
       { value: 'bmehum', label: 'BME Hum' },
       { value: 'bmepress', label: 'BME Press' },
@@ -672,11 +736,11 @@ var sensorCfg = {
       { value: 'analog', label: 'Analog' },
       { value: 'vanalog', label: 'V Analog (legacy)' }
     ]},
-    { key: 'sf', type: 'string', editable: true, widget: 'click-text' },
-    { key: 'sp', type: 'number', editable: true, widget: 'click-number' },
-    { key: 'hl', type: 'number', editable: true, widget: 'click-number' },
-    { key: 'll', type: 'number', editable: true, widget: 'click-number' },
-    { key: 'ss', type: 'number', editable: true, widget: 'toggle' }
+    { key: 'sf', type: 'string', widget: 'click-text', label: 'InfluxDB field', hint: 'sensor-field-hint' },
+    { key: 'sp', type: 'number', widget: 'click-number', label: 'Input pin or channel', hint: 'sensor-pin-hint' },
+    { key: 'hl', type: 'number', widget: 'click-number', label: 'Dry calibration', hint: 'dry-limit-hint' },
+    { key: 'll', type: 'number', widget: 'click-number', label: 'Wet calibration', hint: 'wet-limit-hint' },
+    { key: 'ss', type: 'number', widget: 'toggle', label: 'Active', hint: 'sensor-active-hint' }
   ]
 };
 
@@ -688,23 +752,17 @@ function ttToHours(n) {
   return h;
 }
 
-function hoursToTt(arr) {
-  var r = 0;
-  for (var i = 0; i < arr.length; i++) r |= (1 << arr[i]);
-  return r;
-}
-
-function parseNums(s) {
-  if (!s || !s.trim()) return [];
-  return s.split(',').map(function(x) { return Number(x.trim()); })
-                     .filter(function(n) { return !isNaN(n); });
+function parseChannels(value) {
+  var items = String(value).split(',').map(function(item) { return item.trim(); });
+  if (!items.every(function(item) { return /^\d+$/.test(item) && Number(item) < 32; })) return null;
+  var channels = items.map(Number);
+  return new Set(channels).size === channels.length ? channels : null;
 }
 
 function fmt(val, type) {
   if (type === 'number')    { var n = parseFloat(val); return isNaN(n) ? 0 : n; }
   if (type === 'string')    { return typeof val === 'string' ? val.substring(0, 20) : ''; }
-  if (type === 'array')     { return Array.isArray(val) ? val : parseNums(String(val)); }
-  if (type === 'timetable') { return typeof val === 'number' ? val : hoursToTt(parseNums(String(val))); }
+  if (type === 'array')     { return parseChannels(val); }
   if (type === 'boolean')   { return val === true || val === 'Yes' || val === 'true' || val === '1'; }
   return val;
 }
@@ -739,24 +797,38 @@ function toast(msg, isErr) {
 /* ── API ───────────────────────────────────────────────────── */
 
 function fetchConfig() {
-  return fetch(API_GET)
-    .then(function(r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-    .then(function(d) { configData = d; });
+  return fetch(API_GET, { cache: 'no-store' }).then(async function(response) {
+    if (!response.ok) throw new Error(response.status);
+    configData = await response.json();
+    configRevision = response.headers.get('ETag');
+  });
 }
 
-function postConfig(url, payload) {
-  return fetch(url, {
+async function postConfig(url, payload) {
+  var headers = { 'Content-Type': 'application/json' };
+  if (url === API_SAVE) {
+    if (!configRevision) throw new Error('Missing configuration revision');
+    headers['If-Match'] = configRevision;
+  }
+  var response = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: headers,
     body: JSON.stringify(payload)
-  })
-  .then(function(r) { if (!r.ok) throw new Error(r.status); return r.json(); });
+  });
+  if (!response.ok) {
+    var error = new Error(response.status);
+    error.status = response.status;
+    throw error;
+  }
+  var data = await response.json();
+  if (url === API_SAVE) configRevision = response.headers.get('ETag');
+  return data;
 }
 
 function changeConfig(action, errorMessage) {
   pendingMutation = pendingMutation.then(action).catch(function(error) {
     console.error(errorMessage, error);
-    toast(errorMessage, true);
+    toast(error.status === 412 ? 'Configuration changed elsewhere. Review the latest values and retry.' : errorMessage, true);
     return fetchConfig().catch(console.error).then(function() {
       populateDevices();
       refresh();
@@ -797,10 +869,13 @@ function populateDevices() {
   if (!configData) return;
   Object.keys(configData).forEach(function(k) {
     var o = document.createElement('option');
-    o.value = o.textContent = k;
+    o.value = k;
+    o.textContent = configData[k]?.deviceConfig?.dn || k;
     sel.appendChild(o);
   });
   if (prev && configData[prev]) sel.value = prev;
+  sel.disabled = !sel.options.length;
+  document.getElementById('delete-device').disabled = sel.disabled;
 }
 
 function addDevice() {
@@ -814,13 +889,15 @@ function addDevice() {
   }, 'Device added', function() {
     inp.value = '';
     populateDevices();
+    document.getElementById('devices').value = name;
     refresh();
+    showSection('irrigation');
   });
 }
 
 function deleteDevice() {
   var d = curDev();
-  if (!d || !confirm('Delete "' + d + '"?')) return;
+  if (!d || !confirm('Remove "' + d + '"? The device will keep its cached settings. Turn Master off and verify that the device has synced before removing it.')) return;
   return saveConfig(function(data) { delete data[d]; }, 'Device deleted', function() {
     populateDevices();
     refresh();
@@ -843,6 +920,10 @@ function saveField(cfg, rowIdx, colKey, value, d) {
   }
   if (!col) return;
   var formatted = fmt(value, col.type);
+  if (col.type === 'array' && formatted === null) {
+    toast('Enter distinct whole-number output channels from 0 to 31.', true);
+    return;
+  }
   return saveConfig(function(data) {
     data[d][cfg.dataKey][rowIdx][colKey] = formatted;
   }, 'Saved', renderOverrides);
@@ -851,8 +932,11 @@ function saveField(cfg, rowIdx, colKey, value, d) {
 /* ── Widget renderers ──────────────────────────────────────── */
 
 function renderClickEdit(td, value, col, cfg, rowIdx) {
-  var span = document.createElement('span');
+  var span = document.createElement('button');
+  span.type = 'button';
   span.className = 'cell-val';
+  var label = col.label || col.key;
+  span.setAttribute('aria-label', 'Edit ' + label + ': ' + displayVal(value, col.type));
   span.textContent = displayVal(value, col.type);
   if (!span.textContent) span.innerHTML = '&mdash;';
   td.appendChild(span);
@@ -860,6 +944,8 @@ function renderClickEdit(td, value, col, cfg, rowIdx) {
   span.onclick = function() {
     var inp = document.createElement('input');
     inp.className = 'cell-input';
+    inp.setAttribute('aria-label', label);
+    if (col.hint) inp.setAttribute('aria-describedby', col.hint);
     if (col.widget === 'click-number') {
       inp.type = 'number'; inp.className += ' cell-input-num';
     } else if (col.widget === 'click-float') {
@@ -883,24 +969,33 @@ function renderClickEdit(td, value, col, cfg, rowIdx) {
     inp.focus();
     inp.select();
 
-    var origVal = value;
+    function restore() {
+      span.textContent = displayVal(value, col.type);
+      if (!span.textContent) span.innerHTML = '&mdash;';
+      span.setAttribute('aria-label', 'Edit ' + label + ': ' + displayVal(value, col.type));
+      inp.replaceWith(span);
+    }
     inp.onblur = function() {
       var newVal = inp.value;
-      td.textContent = '';
       var formatted = fmt(newVal, col.type);
+      if (col.type === 'array' && formatted === null) {
+        restore();
+        toast('Enter distinct whole-number output channels from 0 to 31.', true);
+        return;
+      }
       value = formatted;
-      span.textContent = displayVal(formatted, col.type);
-      if (!span.textContent) span.innerHTML = '&mdash;';
-      td.appendChild(span);
+      restore();
       saveField(cfg, rowIdx, col.key, newVal);
     };
     inp.onkeydown = function(e) {
-      if (e.keyCode === 13) inp.blur();
-      if (e.keyCode === 27) {
-        td.textContent = '';
-        span.textContent = displayVal(origVal, col.type);
-        if (!span.textContent) span.innerHTML = '&mdash;';
-        td.appendChild(span);
+      if (e.key === 'Enter') {
+        inp.blur();
+        span.focus();
+      }
+      if (e.key === 'Escape') {
+        inp.onblur = null;
+        restore();
+        span.focus();
       }
     };
   };
@@ -913,7 +1008,9 @@ function renderSlider(td, value, col, cfg, rowIdx) {
   range.type = 'range';
   range.min = (col.attrs && col.attrs.min != null) ? col.attrs.min : 0;
   range.max = (col.attrs && col.attrs.max != null) ? col.attrs.max : 100;
-  range.value = value || 0;
+  var scale = value == null ? NaN : Number(value);
+  range.value = Number.isFinite(scale) ? scale : range.max;
+  range.setAttribute('aria-label', col.label);
   var lbl = document.createElement('span');
   lbl.className = 'slider-label';
   lbl.textContent = range.value + '%';
@@ -935,10 +1032,11 @@ function renderToggle(td, value, col, cfg, rowIdx) {
   lbl.className = 'toggle';
   var cb = document.createElement('input');
   cb.type = 'checkbox';
+  cb.setAttribute('aria-label', col.label || 'Active');
   if (col.type === 'boolean') {
     cb.checked = !!value;
   } else {
-    cb.checked = (value === 1 || value === '1');
+    cb.checked = [1, '1', true].includes(value);
   }
   var track = document.createElement('span');
   track.className = 'track';
@@ -963,8 +1061,11 @@ function formatHour(h) {
 }
 
 function renderChips(td, value, col, cfg, rowIdx) {
-  var wrap = document.createElement('div');
+  var wrap = document.createElement('button');
+  wrap.type = 'button';
   wrap.className = 'chip-display';
+  wrap.setAttribute('aria-label', 'Edit watering schedule');
+  wrap.setAttribute('aria-expanded', 'false');
 
   function refreshChips(current) {
     wrap.innerHTML = '';
@@ -985,17 +1086,22 @@ function renderChips(td, value, col, cfg, rowIdx) {
 
   wrap.onclick = function(e) {
     e.stopPropagation();
-    var existing = document.querySelectorAll('.chip-popup');
-    for (var i = 0; i < existing.length; i++) existing[i].parentNode.removeChild(existing[i]);
+    var existing = document.querySelector('.chip-popup');
+    if (existing) {
+      var same = wrap.getAttribute('aria-expanded') === 'true';
+      existing.dispatchEvent(new Event('dismiss'));
+      if (same) return;
+    }
 
     var device = curDev();
     var curVal = value || 0;
     var popup = document.createElement('div');
     popup.className = 'chip-popup';
+    wrap.setAttribute('aria-expanded', 'true');
 
     // Position fixed relative to viewport
     var rect = wrap.getBoundingClientRect();
-    popup.style.left = rect.left + 'px';
+    popup.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 248)) + 'px';
     popup.style.top = (rect.bottom + 4) + 'px';
     // Flip above if not enough space below
     if (rect.bottom + 200 > window.innerHeight) {
@@ -1004,13 +1110,16 @@ function renderChips(td, value, col, cfg, rowIdx) {
 
     for (var h = 0; h < 24; h++) {
       (function(hour) {
-        var opt = document.createElement('div');
+        var opt = document.createElement('button');
+        opt.type = 'button';
         opt.className = 'chip-opt' + ((curVal & (1 << hour)) ? ' sel' : '');
         opt.textContent = hour;
+        opt.setAttribute('aria-pressed', Boolean(curVal & (1 << hour)));
         opt.onclick = function(ev) {
           ev.stopPropagation();
           curVal = curVal ^ (1 << hour);
           opt.classList.toggle('sel');
+          opt.setAttribute('aria-pressed', Boolean(curVal & (1 << hour)));
           value = curVal;
           refreshChips(curVal);
           debounce('chips-' + device + '-' + rowIdx, function() {
@@ -1021,12 +1130,21 @@ function renderChips(td, value, col, cfg, rowIdx) {
       })(h);
     }
     document.body.appendChild(popup);
+    popup.firstElementChild.focus();
 
     var closeHandler = function() {
-      if (popup.parentNode) popup.parentNode.removeChild(popup);
+      popup.remove();
+      wrap.setAttribute('aria-expanded', 'false');
       document.removeEventListener('click', closeHandler);
     };
-    setTimeout(function() { document.addEventListener('click', closeHandler); }, 0);
+    popup.addEventListener('dismiss', closeHandler);
+    popup.addEventListener('keydown', function(event) {
+      if (event.key === 'Escape') {
+        closeHandler();
+        wrap.focus();
+      }
+    });
+    document.addEventListener('click', closeHandler);
   };
 }
 
@@ -1040,6 +1158,7 @@ function renderBadge(td, value) {
 function renderDropdown(td, value, col, cfg, rowIdx) {
   var sel = document.createElement('select');
   sel.className = 'cell-dropdown';
+  sel.setAttribute('aria-label', 'Sensor mode');
   (col.options || []).forEach(function(opt) {
     var o = document.createElement('option');
     o.value = opt.value;
@@ -1081,6 +1200,7 @@ function renderWidget(container, val, col, cfg, key) {
     default:
       container.textContent = displayVal(val, col.type);
   }
+  if (col.hint) container.querySelector('button, input, select')?.setAttribute('aria-describedby', col.hint);
 }
 
 function renderTable(cfg) {
@@ -1089,22 +1209,37 @@ function renderTable(cfg) {
   tbody.innerHTML = '';
 
   var data = configData && configData[curDev()] && configData[curDev()][cfg.dataKey];
+  var isPlant = cfg === plantCfg;
+  if (isPlant) {
+    var hasGroups = Object.entries(data || {}).some(function(entry) {
+      return entry[0] !== 'checksum' && entry[1] && typeof entry[1] === 'object';
+    });
+    document.getElementById('irrigation-empty').hidden = hasGroups;
+    tbody.closest('.zone-table-wrap').hidden = !hasGroups;
+  }
   if (!data) return;
   var hasDetails = cfg.detailColumns && cfg.detailColumns.length > 0;
-  var totalCols = cfg.columns.length + (hasDetails ? 1 : 0) + 1; // +expand +delete
+  var totalCols = cfg.columns.length + (hasDetails ? 1 : 0) + (isPlant ? 2 : 1);
 
   Object.keys(data).forEach(function(key) {
     var item = data[key];
-    if (!item || typeof item !== 'object') return;
+    if (key === 'checksum' || !item || typeof item !== 'object') return;
 
     var tr = document.createElement('tr');
+    if (isPlant) {
+      tr.dataset.zone = key;
+      tr.setAttribute('role', 'row');
+    }
 
     // Expand button cell (only if detail columns exist)
     if (hasDetails) {
       var expTd = document.createElement('td');
       var expBtn = document.createElement('button');
+      expBtn.type = 'button';
       expBtn.className = 'expand-btn';
-      expBtn.textContent = '\u25B6';
+      expBtn.textContent = 'Details \u25B8';
+      expBtn.setAttribute('aria-expanded', 'false');
+      expBtn.setAttribute('aria-label', 'Weather and soil settings for ' + item.pn);
       expTd.appendChild(expBtn);
       tr.appendChild(expTd);
     }
@@ -1112,16 +1247,40 @@ function renderTable(cfg) {
     // Main columns
     cfg.columns.forEach(function(col) {
       var td = document.createElement('td');
+      if (isPlant) {
+        td.dataset.field = col.key;
+        if (col.key !== 'pn') td.dataset.label = col.label;
+      }
       renderWidget(td, item[col.key], col, cfg, key);
       tr.appendChild(td);
     });
 
+    if (isPlant) {
+      var waterCell = document.createElement('td');
+      waterCell.className = 'zone-water';
+      var waterButton = document.createElement('button');
+      waterButton.type = 'button';
+      waterButton.className = 'btn';
+      waterButton.dataset.group = key;
+      waterButton.onclick = function() {
+        showSection('waternow');
+        var row = Array.from(document.querySelectorAll('#overrideList [data-group]')).find(function(entry) {
+          return entry.dataset.group === key;
+        });
+        if (row) row.querySelector('input, button')?.focus();
+      };
+      waterCell.appendChild(waterButton);
+      tr.appendChild(waterCell);
+    }
+
     // Delete button
     var actTd = document.createElement('td');
     var delBtn = document.createElement('button');
+    delBtn.type = 'button';
     delBtn.className = 'btn-del-icon';
     delBtn.innerHTML = '&#x2715;';
     delBtn.title = 'Delete';
+    delBtn.setAttribute('aria-label', 'Delete ' + (item.pn || item.sn || 'entry'));
     (function(k) {
       delBtn.onclick = function() {
         if (!confirm('Delete this row?')) return;
@@ -1151,6 +1310,12 @@ function renderTable(cfg) {
         var widgetEl = document.createElement('div');
         renderWidget(widgetEl, item[col.key], col, cfg, key);
         field.appendChild(widgetEl);
+        if (col.hint) {
+          var hint = document.createElement('span');
+          hint.className = 'hint';
+          hint.textContent = document.getElementById(col.hint).textContent;
+          field.appendChild(hint);
+        }
         grid.appendChild(field);
       });
 
@@ -1160,8 +1325,9 @@ function renderTable(cfg) {
 
       // Wire up expand button
       expBtn.onclick = function() {
-        detailTr.classList.toggle('open');
-        expBtn.textContent = detailTr.classList.contains('open') ? '\u25BC' : '\u25B6';
+        var expanded = detailTr.classList.toggle('open');
+        expBtn.setAttribute('aria-expanded', expanded);
+        expBtn.textContent = expanded ? 'Details \u25BE' : 'Details \u25B8';
       };
     }
   });
@@ -1200,6 +1366,8 @@ function addItem(cfg) {
 
   if (cfg.dataKey === 'plantConfig' && (!item.pn || !item.pn.trim()))
     return toast('Plant name required', true);
+  if (cfg === plantCfg && item.pp === null)
+    return toast('Enter distinct whole-number output channels from 0 to 31.', true);
   if (cfg.dataKey === 'sensorConfig' && (!item.sn || !item.sn.trim()))
     return toast('Sensor name required', true);
 
@@ -1208,7 +1376,8 @@ function addItem(cfg) {
   return saveConfig(function(data) {
     if (!data[d][cfg.dataKey]) data[d][cfg.dataKey] = {};
     var rows = data[d][cfg.dataKey];
-    var nextKey = 0;
+    // A removed group can still have checkpointed duty on a sleeping device.
+    var nextKey = cfg === plantCfg ? Date.now() : 0;
     Object.keys(rows).forEach(function(key) {
       if (Number.isSafeInteger(Number(key))) nextKey = Math.max(nextKey, Number(key) + 1);
     });
@@ -1218,7 +1387,14 @@ function addItem(cfg) {
     var wtGrid = document.getElementById('wt-grid');
     if (cfg === plantCfg && wtGrid) {
       var selected = wtGrid.querySelectorAll('.chip-opt.sel');
-      for (var i = 0; i < selected.length; i++) selected[i].classList.remove('sel');
+      for (var i = 0; i < selected.length; i++) {
+        selected[i].classList.remove('sel');
+        selected[i].setAttribute('aria-pressed', 'false');
+      }
+      document.getElementById('wt-label').textContent = 'Select hours';
+      var scale = document.getElementById('pls');
+      scale.value = scale.defaultValue;
+      document.getElementById('pls-label').textContent = scale.value + '%';
     }
   });
 }
@@ -1226,39 +1402,86 @@ function addItem(cfg) {
 /* ── Device config ─────────────────────────────────────────── */
 
 function renderDeviceConfig() {
-  var d = configData && configData[curDev()] && configData[curDev()].deviceConfig;
-  d = d || {};
-  var dn = document.getElementById('dn'); if (dn) dn.value = d.dn || '';
+  var key = curDev();
+  var device = configData && configData[key];
+  var d = device && device.deviceConfig || {};
+  document.getElementById('dn').value = d.dn || key;
+  var deviceId = document.getElementById('device-id');
+  deviceId.hidden = !key;
+  deviceId.textContent = key ? 'Device ID ' + key : '';
   ['main', 'mssr', 'irig'].forEach(function(key) {
     var control = document.getElementById(key);
     if (control) control.checked = [1, '1', true].indexOf(d[key]) !== -1;
   });
+  document.getElementById('main').disabled = !device;
+}
+
+function saveMaster(control) {
+  var device = curDev();
+  if (!device) return;
+  var on = control.checked ? 1 : 0;
+  control.disabled = true;
+  return saveConfig(function(data) {
+    data[device].deviceConfig = Object.assign({}, data[device].deviceConfig, { main: on });
+  }, on ? 'Master enabled for the next device sync' : 'Master disabled for the next device sync', refresh)
+    .finally(function() { document.getElementById('main').disabled = !curDev(); });
 }
 
 function saveDeviceConfig() {
   var d = curDev();
   if (!d) return toast('Select a device', true);
-  var fields = { dn: document.getElementById('dn').value || d };
-  ['main', 'mssr', 'irig'].forEach(function(key) {
+  var fields = { dn: document.getElementById('dn').value.trim() || d };
+  ['mssr', 'irig'].forEach(function(key) {
     fields[key] = document.getElementById(key).checked ? 1 : 0;
   });
   return saveConfig(function(data) {
     data[d].deviceConfig = Object.assign({}, data[d].deviceConfig, fields);
-  }, 'Device config saved', refresh);
+  }, 'Device config saved', function() {
+    populateDevices();
+    refresh();
+  });
 }
 
-/* ── Override (Water Now) ──────────────────────────────────── */
+/* ── Manual watering ───────────────────────────────────────── */
 
 function renderOverrides() {
   var container = document.getElementById('overrideList');
   if (!container) return;
-  container.innerHTML = '';
-
   var d = curDev();
-  var pc = configData && configData[d] && configData[d].plantConfig;
+  var device = configData && configData[d];
+  var drafts = new Map();
+  var activeControl = null;
+  var activeGroup = null;
+  if (container.dataset.device === d) {
+    container.querySelectorAll('.override-duration[data-dirty]').forEach(function(input) {
+      drafts.set(input.closest('[data-group]').dataset.group, input.value);
+    });
+    if (container.contains(document.activeElement)) {
+      activeControl = document.activeElement;
+      activeGroup = activeControl.closest('[data-group]')?.dataset.group;
+    }
+  }
+  container.dataset.device = d;
+  container.replaceChildren();
+  var pc = device && device.plantConfig;
+  var settings = device && device.deviceConfig || {};
+  var ready = [1, '1', true].includes(settings.main) && [1, '1', true].includes(settings.irig);
+  document.getElementById('waternow-status').textContent = !device ? '' : ready
+    ? 'Queue a one-time run for the next device wake.'
+    : 'One-time requests wait for the next device wake with both Master and Irrigation on.';
   if (!pc) { container.innerHTML = '<p class="hint">No device selected.</p>'; return; }
 
-  var oc = (configData[d].overrideConfig) || {};
+  var oc = device.overrideConfig || {};
+  document.querySelectorAll('.zone-water button').forEach(function(button) {
+    var key = button.dataset.group;
+    var group = pc[key];
+    var pending = oc[key] && oc[key].active === 1;
+    button.hidden = !group || (!pending && ![1, '1', true].includes(group.ps));
+    if (group) {
+      button.textContent = pending ? 'Pending' : 'Manual watering';
+      button.setAttribute('aria-label', button.textContent + ' for ' + group.pn);
+    }
+  });
   var hasRows = false;
 
   Object.keys(pc).forEach(function(key) {
@@ -1270,6 +1493,7 @@ function renderOverrides() {
 
     var row = document.createElement('div');
     row.className = 'override-row';
+    row.dataset.group = key;
 
     var name = document.createElement('span');
     name.className = 'override-name';
@@ -1283,8 +1507,10 @@ function renderOverrides() {
       row.appendChild(badge);
 
       var cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
       cancelBtn.className = 'btn btn-danger btn-sm';
       cancelBtn.textContent = 'Cancel';
+      cancelBtn.setAttribute('aria-label', 'Cancel request for ' + group.pn);
       cancelBtn.onclick = function() {
         cancelBtn.disabled = true;
         cancelOverride(key, oc[key].id);
@@ -1298,7 +1524,10 @@ function renderOverrides() {
       // must match max_total_water_time_sec in the firmware config.h — the ESP clamps
       // anything above this anyway, so don't let the form promise more than it delivers
       durInput.max = '300';
-      durInput.value = group.pw || 10;
+      durInput.value = drafts.has(key) ? drafts.get(key) : group.pw || 10;
+      durInput.setAttribute('aria-label', 'Duration in seconds for ' + group.pn);
+      if (drafts.has(key)) durInput.dataset.dirty = '';
+      durInput.oninput = function() { durInput.dataset.dirty = ''; };
       row.appendChild(durInput);
 
       var unit = document.createElement('span');
@@ -1308,8 +1537,10 @@ function renderOverrides() {
       row.appendChild(unit);
 
       var queueBtn = document.createElement('button');
+      queueBtn.type = 'button';
       queueBtn.className = 'btn btn-warn btn-sm';
-      queueBtn.textContent = 'Queue';
+      queueBtn.textContent = 'Queue watering';
+      queueBtn.setAttribute('aria-label', 'Queue watering for ' + group.pn);
       queueBtn.onclick = function() {
         if (!durInput.checkValidity() || !durInput.value) {
           toast('Enter a duration from 1 to 300 seconds', true);
@@ -1322,6 +1553,10 @@ function renderOverrides() {
     }
 
     container.appendChild(row);
+    if (key === activeGroup) {
+      var replacement = (activeControl.matches('input') && row.querySelector('input')) || row.querySelector('button');
+      replacement?.focus({ preventScroll: true });
+    }
   });
 
   if (!hasRows) {
@@ -1341,7 +1576,7 @@ function queueOverride(groupKey, duration) {
       var device = configData[d];
       if (!device.overrideConfig) device.overrideConfig = {};
       device.overrideConfig[groupKey] = queued;
-      toast('Override queued for ' + (device.plantConfig[groupKey] || {}).pn);
+      toast('Watering queued for ' + (device.plantConfig[groupKey] || {}).pn);
       renderOverrides();
     });
   }, 'Queue failed');
@@ -1353,7 +1588,7 @@ function cancelOverride(groupKey, id) {
   return changeConfig(function() {
     return postConfig(API_CANCEL, { deviceName: d, groupKey: groupKey, id: id }).then(function() {
       delete configData[d].overrideConfig[groupKey];
-      toast('Override cancelled');
+      toast('Watering request cancelled');
       renderOverrides();
     });
   }, 'Cancel failed');
@@ -1361,13 +1596,51 @@ function cancelOverride(groupKey, id) {
 
 /* ── Navigation ────────────────────────────────────────────── */
 
+async function refreshOverrides() {
+  if (refreshingOverrides || document.hidden || !document.querySelector('#irrigation.active, #waternow.active')) return;
+  var name = curDev();
+  if (!configData || !configData[name]) return;
+  var sequence = pendingMutation;
+  refreshingOverrides = true;
+  var status = document.getElementById('waternow-sync');
+  try {
+    await sequence;
+    if (sequence !== pendingMutation || name !== curDev()) return;
+    var device = configData[name];
+    var response = await fetch(API_SLICE + '?deviceName=' + encodeURIComponent(name) + '&fileType=overrideConfig',
+                               { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error(response.status);
+    var overrides = await response.json();
+    if (sequence !== pendingMutation || name !== curDev() || configData[name] !== device) return;
+    status.hidden = true;
+    if (JSON.stringify(overrides) !== JSON.stringify(device.overrideConfig || {})) {
+      device.overrideConfig = overrides;
+      renderOverrides();
+    }
+  } catch (error) {
+    if (sequence === pendingMutation && name === curDev() && status.hidden) {
+      console.error('Refresh manual watering status:', error);
+      status.hidden = false;
+    }
+  } finally {
+    refreshingOverrides = false;
+  }
+}
+
 function showSection(id) {
   document.querySelectorAll('.section').forEach(function(s) { s.classList.remove('active'); });
-  document.querySelectorAll('.nav-item').forEach(function(n) { n.classList.remove('active'); });
+  document.querySelectorAll('.nav-item').forEach(function(n) {
+    n.classList.remove('active');
+    n.removeAttribute('aria-current');
+  });
   var sec = document.getElementById(id);
   if (sec) sec.classList.add('active');
   var nav = document.querySelector('[data-section="' + id + '"]');
-  if (nav) nav.classList.add('active');
+  if (nav) {
+    nav.classList.add('active');
+    nav.setAttribute('aria-current', 'page');
+  }
+  refreshOverrides();
 }
 
 /* ── Init ──────────────────────────────────────────────────── */
@@ -1379,21 +1652,41 @@ function refresh() {
   renderOverrides();
 }
 
-function init() {
-  return fetchConfig().then(function() {
+async function init() {
+  var retry = document.getElementById('config-retry');
+  var message = document.getElementById('config-load-message');
+  var retryFocused = document.activeElement === retry;
+  retry.hidden = true;
+  message.textContent = 'Loading configuration…';
+  try {
+    await fetchConfig();
     populateDevices();
     refresh();
-  }).catch(function(error) {
+    if (!curDev()) showSection('device');
+    document.getElementById('config-load').hidden = true;
+    document.querySelector('main').removeAttribute('data-config-pending');
+    if (retryFocused) document.querySelector('.nav-item.active')?.focus();
+  } catch (error) {
     console.error('Fetch:', error);
-    toast('Failed to load config', true);
-  });
+    message.textContent = 'Could not load the configuration.';
+    retry.hidden = false;
+    if (retryFocused) retry.focus();
+  }
 }
 
 document.addEventListener('DOMContentLoaded', function() {
   document.querySelectorAll('.nav-item').forEach(function(a) {
     a.addEventListener('click', function() { showSection(this.dataset.section); });
   });
-  document.getElementById('devices').addEventListener('change', refresh);
+  document.getElementById('devices').addEventListener('change', function() {
+    refresh();
+    refreshOverrides();
+  });
+  var master = document.getElementById('main');
+  master.addEventListener('change', function() { saveMaster(master); });
+  document.getElementById('config-retry').addEventListener('click', init);
+  setInterval(refreshOverrides, 5000);
+  document.addEventListener('visibilitychange', refreshOverrides);
 
   // Plant Size slider label
   var plsSlider = document.getElementById('pls');
@@ -1410,13 +1703,15 @@ document.addEventListener('DOMContentLoaded', function() {
   if (wtBtn && wtGrid) {
     for (var h = 0; h < 24; h++) {
       (function(hour) {
-        var opt = document.createElement('div');
+        var opt = document.createElement('button');
+        opt.type = 'button';
         opt.className = 'chip-opt';
         opt.textContent = hour;
         opt.setAttribute('data-hour', hour);
+        opt.setAttribute('aria-pressed', 'false');
         opt.onclick = function(e) {
           e.stopPropagation();
-          opt.classList.toggle('sel');
+          opt.setAttribute('aria-pressed', opt.classList.toggle('sel'));
           updateWtLabel();
         };
         wtGrid.appendChild(opt);
@@ -1424,10 +1719,20 @@ document.addEventListener('DOMContentLoaded', function() {
     }
     wtBtn.onclick = function(e) {
       e.stopPropagation();
-      wtGrid.classList.toggle('open');
+      var open = wtGrid.classList.toggle('open');
+      wtBtn.setAttribute('aria-expanded', open);
+      if (open) wtGrid.firstElementChild.focus();
     };
     document.addEventListener('click', function() {
       wtGrid.classList.remove('open');
+      wtBtn.setAttribute('aria-expanded', 'false');
+    });
+    wtGrid.addEventListener('keydown', function(e) {
+      if (e.key === 'Escape') {
+        wtGrid.classList.remove('open');
+        wtBtn.setAttribute('aria-expanded', 'false');
+        wtBtn.focus();
+      }
     });
   }
 
