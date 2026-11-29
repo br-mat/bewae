@@ -2,6 +2,7 @@
 node-red-flows/bewaeConfigPageFlow_test.json
 node-red-flows/bewaeConfigPageFlow_reworkbuild.json
 node-red-flows/bewae-config_reworkbuild.html
+node-red-flows/node_modules/
 
 # Credentials — never commit real values
 code/esp_32ard_bewae/src/connection.h
