@@ -10,6 +10,7 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include <IrrigationController.h>
+#include <FirmwareServices.h>
 #include <LogFire.h>
 
 #include <array>
@@ -20,7 +21,7 @@
 // HARDWARE STRUCTS
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-static std::array<unsigned long, HW_BOARD::outputWidth> pinLastPulseEnd{};
+static std::array<unsigned long, Board::maxOutputChannels> pinLastPulseEnd{};
 static constexpr unsigned long pinCooldown =
     DRIVER_COOLDOWN > SOLENOID_COOLDOWN ? DRIVER_COOLDOWN : SOLENOID_COOLDOWN;
 
@@ -28,17 +29,10 @@ static constexpr unsigned long pinCooldown =
 // CLASS IrrigationController
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-// DEFAULT Constructor seting an empty class
-IrrigationController::IrrigationController()
-    : is_set(false), timetable(0), watering(0), water_time(0), weather_multiplier(1.0f), override_mode(false), name("NV") {
+IrrigationController::IrrigationController(Board& board, FirmwareServices& services)
+    : board(board), services(services) {
+  reset();
 }
-//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-// DEFAULT Destructor free up dynamic allocated memory
-IrrigationController::~IrrigationController() {
-  // No need to delete[] driver_pins as it is handled automatically by std::vector
-}
-//////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 // Function:
 // check if hardware is ready for watering, returns:
@@ -74,7 +68,7 @@ int IrrigationController::readyToWater() {
 bool IrrigationController::loadScheduleConfig(const JsonPair& groupPair) {
   JsonObject groupData = groupPair.value();
 
-  bool verify = verifyScheduleConfig(groupPair);
+  bool verify = verifyScheduleConfig(groupPair, board);
   if (!verify) {
     IrrigationController::reset();
     return 0;
@@ -121,7 +115,7 @@ bool IrrigationController::loadScheduleConfig(const JsonPair& groupPair) {
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 // Verify Configfile
-bool IrrigationController::verifyScheduleConfig(const JsonPair& groupPair) {
+bool IrrigationController::verifyScheduleConfig(const JsonPair& groupPair, const Board& board) {
   JsonObject groupData = groupPair.value();
   const char* gkey = groupPair.key().c_str();
 
@@ -160,8 +154,8 @@ bool IrrigationController::verifyScheduleConfig(const JsonPair& groupPair) {
         return false;
       }
       int pinNr = pin.as<int>();
-      if (pinNr < 0 || pinNr >= HW_BOARD::outputWidth) {
-        LogFire.log("verify: group[" + String(gkey) + "] 'pp' pin " + String(pinNr) + " outside board output width " + String(HW_BOARD::outputWidth), 2);
+      if (pinNr < 0 || pinNr >= board.outputCount() || pinNr >= Board::maxOutputChannels) {
+        LogFire.log("verify: group[" + String(gkey) + "] 'pp' pin " + String(pinNr) + " outside board output width " + String(board.outputCount()), 2);
         return false;
       }
     }
@@ -220,7 +214,7 @@ void IrrigationController::activate(int time_s) {
   }
 
   // seting shiftregister to 0
-  HWHelper.shiftvalue(0, HW_BOARD::outputWidth, INVERT_SHIFTOUT);
+  board.applyOutputs(0);
 
   // perform actual function
   unsigned long value = 0;  // Initialize the value to 0
@@ -228,10 +222,10 @@ void IrrigationController::activate(int time_s) {
     value |= (1UL << pin);
   }
 
-  LogFire.log("activate: group \"" + String(this->name) + "\" shiftout=0b" + String(value, BIN) + " time=" + String(time_ms) + "ms", 0);
+  LogFire.log("activate: group \"" + String(this->name) + "\" outputs=0b" + String(value, BIN) + " time=" + String(time_ms) + "ms", 0);
 
   // activate pins
-  HWHelper.shiftvalue(value, HW_BOARD::outputWidth, INVERT_SHIFTOUT);
+  board.applyOutputs(value);
 
   delay(100); //balance load after pump switches on
 
@@ -248,7 +242,7 @@ void IrrigationController::activate(int time_s) {
 
   // reset
   // seting shiftregister to 0
-  HWHelper.shiftvalue(0, HW_BOARD::outputWidth, INVERT_SHIFTOUT);
+  board.applyOutputs(0);
 
   const unsigned long pulseEnd = millis();
   for (unsigned int pin : this->driver_pins) {
@@ -367,7 +361,7 @@ int IrrigationController::watering_task_handler(const struct tm& localTime) {
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 void IrrigationController::loadDuty(const char* objkey) {
-  DynamicJsonDocument jsonDoc = HWHelper.readRuntimeConfig();
+  DynamicJsonDocument jsonDoc = services.readRuntimeConfig();
   JsonObject group = jsonDoc[objkey].as<JsonObject>();
   JsonArray lastRun = group["up"].as<JsonArray>();
   this->override_mode = group["ovr"].as<int>() == 1;
@@ -391,7 +385,7 @@ int IrrigationController::clampDuty(int seconds) {
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 bool IrrigationController::saveDuty(int remaining) {
-  DynamicJsonDocument jsonDoc = HWHelper.readRuntimeConfig();
+  DynamicJsonDocument jsonDoc = services.readRuntimeConfig();
   if (!jsonDoc.is<JsonObject>()) return false;
 
   jsonDoc[this->key]["dty"] = remaining;
@@ -401,6 +395,6 @@ bool IrrigationController::saveDuty(int remaining) {
   lastRun.add(this->lastDay);
   if (remaining == 0) jsonDoc[this->key].remove("ovr");
 
-  return HWHelper.writeRuntimeConfig(jsonDoc);
+  return services.writeRuntimeConfig(jsonDoc);
 }
 //////////////////////////////////////////////////////////////////////////////////////////////////////////////////

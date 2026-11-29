@@ -14,10 +14,10 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#include <HTTPClient.h>
-#include <SPIFFS.h>
 #include <config.h>
-#include <Helper.h>
+#include <Board.h>
+
+class FirmwareServices;
 
 #include <vector>
 
@@ -54,6 +54,9 @@ class IrrigationController {
     bool due_this_cycle; // group was scheduled (or overridden) this cycle — report even a 0
     bool state_logged;   // this group's unchanging status line was already logged this cycle
 
+    Board& board;
+    FirmwareServices& services;
+
     void activate(int time_s);
     bool saveDuty(int remaining);
 
@@ -61,20 +64,14 @@ class IrrigationController {
     int clampDuty(int seconds);
 
   public:
-    // DEFAULT Constructor seting an empty class, populate with loadScheduleConfig for specific irrigation functionality
-    IrrigationController();
-
-    // DEFAULT Destructor free up dynamic allocated memory
-    ~IrrigationController();
-
-    // PUBLIC METHODS:
+    IrrigationController(Board& board, FirmwareServices& services);
 
     // Member function loads schedule config from file
     // used to fill empty class
     bool loadScheduleConfig(const JsonPair& groupPair);
 
     // Verify Configfile
-    static bool verifyScheduleConfig(const JsonPair& groupPair);
+    static bool verifyScheduleConfig(const JsonPair& groupPair, const Board& board);
 
     // Member function checks if a group is ready:
     // returns watering time in (seconds) as int when ready, -1 when waiting, and 0 (finished, not configured, error)

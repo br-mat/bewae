@@ -9,3 +9,14 @@ in the development cycle.
 
 More information about PlatformIO Unit Testing:
 - https://docs.platformio.org/page/plus/unit-testing.html
+
+The host board-profile test exercises the real board code with simulated GPIO.
+Run it from the firmware directory with a C++17 compiler.
+
+    c++ -std=c++17 -Isrc -Itest/host/fakes src/BoardProfiles.cpp test/host/board_profiles.cpp -o board-profiles-test
+    ./board-profiles-test
+
+In a Visual Studio Developer Command Prompt, use the following commands.
+
+    cl /EHsc /std:c++17 /Isrc /Itest\host\fakes src\BoardProfiles.cpp test\host\board_profiles.cpp /Fe:board-profiles-test.exe
+    board-profiles-test.exe

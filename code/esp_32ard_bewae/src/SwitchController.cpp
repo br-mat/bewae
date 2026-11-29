@@ -12,7 +12,7 @@
 #include "LogFire.h"
 
 // Constructor
-SwitchController::SwitchController(HelperBase* helper) : helper(helper) {
+SwitchController::SwitchController(FirmwareServices* helper) : helper(helper) {
   /*
   String sensorPathString = String(HTTPGET_PREFIX) + String(SENS_CONFIG_PATH);
   const char* sensorPath = sensorPathString.c_str();

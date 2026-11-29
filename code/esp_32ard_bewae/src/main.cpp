@@ -22,7 +22,8 @@
 #include <DallasTemperature.h>
 
 //custom
-#include <Helper.h>
+#include <BoardProfiles.h>
+#include <FirmwareServices.h>
 #include <IrrigationController.h>
 #include <SensorController.h>
 #include <SwitchController.h>
@@ -38,7 +39,7 @@
 //----------------------------------------------------------------------------------------------------------------------
 //######################################################################################################################
 // Setup a oneWire instance to communicate with any OneWire device
-OneWire oneWireGlobal(oneWireBus);
+OneWire oneWireGlobal;
 
 // Pass our oneWire reference to Dallas Temperature sensor 
 DallasTemperature soilsensorGlobal(&oneWireGlobal);
@@ -50,10 +51,11 @@ Adafruit_BME280 bme;
 WiFiClient wificlient;
 
 // initialise Hardware Helper class — board selected via HW_BOARD in config.h
-HW_BOARD HWHelper;
+HW_BOARD board;
+FirmwareServices services;
 
 // Create a BasicSensor instance
-BasicSensor Sensors(&HWHelper, &bme, soilsensorGlobal);
+BasicSensor Sensors(board, services, &bme, soilsensorGlobal);
 
 // Create an instance of the InfluxDBClient class with the specified URL, database name and token
 InfluxDBClient influx_client(INFLUXDB_URL, INFLUXDB_ORG, INFLUXDB_DB_NAME, INFLUXDB_TOKEN);
@@ -90,7 +92,8 @@ void setup() {
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // configure pin mode
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-  HWHelper.setPinModes();
+  if (board.oneWirePin >= 0) oneWireGlobal.begin(board.oneWirePin);
+  board.begin();
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // initialize serial
@@ -126,8 +129,8 @@ void setup() {
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Initialize the RTC bus. Sensor drivers initialize when a measurement is due.
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-  HWHelper.enablePeripherals();
-  Wire.begin();
+  board.enablePeripherals();
+  if (board.hasRtc || board.hasBme280) Wire.begin();
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // init time and date
@@ -137,25 +140,17 @@ void setup() {
   LogFire.log("bewae boot (offline)", 1);
   delay(30);
 #else
-  HWHelper.wakeModemSleep();
+  services.wakeModemSleep();
   delay(1);
-  //uncomment if want to set the time (NOTE: only need to do this once not every time!)
-  //HWHelper.set_time(00,21,23,01,23,8,24);
-  //seting time (second,minute,hour,weekday,date_day,date_month,year)
-  //struct tm localTime = HWHelper.readTimeNTP();
-
-  // automatically set time (requires WIFI access!!)
-  struct tm local = HWHelper.readTimeNTP();
-  // Switch LogFire to HTTP now that WiFi is up
+  struct tm local = services.readTimeNTP();
+  // Switch LogFire to HTTP now that WiFi is up.
   LogFire.localOnly(false);
   LogFire.begin(DEVICE_NAME, SERVER);
 
-  if(HWHelper.verifyTM(local)){
+  if (services.verifyTM(local)) {
     LogFire.log("NTP synced", 1);
-    //HWHelper.setTime(local); // TODO REWORK SOMETHING FAILS HERE
-    HWHelper.set_time(local.tm_sec,local.tm_min,local.tm_hour,local.tm_wday,local.tm_mday,local.tm_mon,local.tm_year);
-  }
-  else{
+    if (board.hasRtc) services.setTime(local);
+  } else {
     LogFire.log("NTP sync failed", 2);
   }
   delay(100);
@@ -166,11 +161,11 @@ void setup() {
 //init Irrigation Controller instance and update config
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 #ifndef OFFLINE_TEST
-  HWHelper.wakeModemSleep();
+  services.wakeModemSleep();
   delay(1);
   // update the config file stored in spiffs
   // in order to work a RasPi with node-red and configured flow is needed
-  if(HWHelper.syncConfig()){
+  if(services.syncConfig()){
     LogFire.log("Config sync error in setup", 2);
   }
 #else
@@ -178,14 +173,15 @@ void setup() {
 #endif
   {
     String filePath = String(IRRIG_CONFIG_PATH) + String(JSON_SUFFIX);
-    DynamicJsonDocument jsonDoc = HWHelper.readConfigFile(filePath.c_str());
+    DynamicJsonDocument jsonDoc = services.readConfigFile(filePath.c_str());
     if (jsonDoc.isNull()) {
       LogFire.log("irrig config missing on boot", 3);
     } else {
       LogFire.log("setup done heap=" + String(ESP.getFreeHeap()) + "B", 1);
     }
   }
-  HWHelper.system_sleep(); //power down prepare sleep
+  board.prepareSleep();
+  services.disableWiFi();
   delay(100);
 
 }
@@ -203,19 +199,23 @@ void loop(){
   ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // Phase 1: WAKE — read the clock and poll configuration
   ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-  HWHelper.enablePeripherals();
+  board.enablePeripherals();
   delay(10);
 
-  struct tm now;
-  HWHelper.readTime(&now);
+  struct tm now = {};
+  const bool timeValid = services.readTime(board, &now);
+  if (!timeValid) {
+    now = {};
+    now.tm_hour = -1; // Manual requests can still run without a schedule hour.
+  }
 
 #ifndef OFFLINE_TEST
-  HWHelper.wakeModemSleep();
+  services.wakeModemSleep();
   const bool connected = WiFi.status() == WL_CONNECTED;
-  if (connected && HWHelper.syncConfig()) LogFire.log("sync: config error", 2);
+  if (connected && services.syncConfig()) LogFire.log("sync: config error", 2);
 #endif
 
-  SwitchController switches(&HWHelper);
+  SwitchController switches(&services);
 
   LogFire.log(
     String("wake ") +
@@ -230,7 +230,7 @@ void loop(){
   ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   const bool mainOn = switches.getMainSwitch();
   const bool irrigationOn = mainOn && switches.getIrrigationSystemSwitch();
-  const bool hour_changed = now.tm_hour != last_hour;
+  const bool hour_changed = timeValid && now.tm_hour != last_hour;
   bool thirsty = false;
   if (irrigationOn) {
     const bool pending = hasPendingDuty(now);
@@ -240,7 +240,7 @@ void loop(){
     const bool accepted = false;
 #endif
     thirsty = hour_changed || pending || accepted;
-    last_hour = now.tm_hour;
+    last_hour = timeValid ? now.tm_hour : 255;
   } else {
     last_hour = 255;
   }
@@ -251,7 +251,7 @@ void loop(){
   if (mainOn && switches.getDataloggingSwitch() && (millis() - last_sense_ms > measure_intervall)) {
     LogFire.log("sense: reading sensors", 1);
 #ifndef OFFLINE_TEST
-    if (WiFi.status() != WL_CONNECTED) HWHelper.wakeModemSleep();
+    if (WiFi.status() != WL_CONNECTED) services.wakeModemSleep();
 #endif
     sensoringTask();
     last_sense_ms = millis();
@@ -263,7 +263,7 @@ void loop(){
   ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   if (thirsty) {
     String path = String(IRRIG_CONFIG_PATH) + String(JSON_SUFFIX);
-    DynamicJsonDocument doc = HWHelper.getJsonDoc(path.c_str());
+    DynamicJsonDocument doc = services.getJsonDoc(path.c_str());
 
     if (doc.isNull() || !doc.is<JsonObject>()) {
       LogFire.log("water: config invalid", 3);
@@ -276,29 +276,27 @@ void loop(){
       if (numgroups > max_groups) {
         LogFire.log("water: too many groups=" + String(numgroups), 3);
       } else {
-        // Use static array to avoid stack overflow; reset all entries each cycle
-        static IrrigationController Group[max_groups];
-        for (int i = 0; i < max_groups; i++) Group[i].reset();
-        int j = 0;
+        // Keep the bounded group list off the task stack and reuse its capacity.
+        static std::vector<IrrigationController> controllers;
+        controllers.clear();
+        controllers.reserve(numgroups);
 
-        for (JsonObject::iterator it = groups.begin(); it != groups.end(); ++it) {
-          if (String(it->key().c_str()) == String("checksum")) continue;
-          if (j >= max_groups) break;
-          // A single malformed group must not stop the healthy ones behind it
-          if (!Group[j].loadScheduleConfig(*it)) {
-            LogFire.log("water: schedule load failed group=" + String(it->key().c_str()) + ", skipping it", 3);
-            Group[j].reset();
-            continue;
+        for (JsonPair group : groups) {
+          if (strcmp(group.key().c_str(), "checksum") == 0) continue;
+          controllers.emplace_back(board, services);
+          if (!controllers.back().loadScheduleConfig(group)) {
+            LogFire.log("water: schedule load failed group=" + String(group.key().c_str()) + ", skipping it", 3);
+            controllers.pop_back();
           }
-          j++;
         }
 
-        LogFire.log("water: starting cycle h=" + String(now.tm_hour) + ", " + String(j) + " groups loaded", 1);
+        LogFire.log("water: starting cycle h=" + String(now.tm_hour) + ", " +
+                    String(controllers.size()) + " groups loaded", 1);
 
 #ifndef OFFLINE_TEST
-        if (WiFi.status() != WL_CONNECTED) HWHelper.wakeModemSleep();
+        if (WiFi.status() != WL_CONNECTED) services.wakeModemSleep();
 #endif
-        HWHelper.enablePeripherals();
+        board.enablePeripherals();
 
         // Use the SAME timestamp that decided to water (Phase 1), not a fresh read.
         // Re-reading here let the two disagree: Phase 1 flags the hour change and sets
@@ -314,8 +312,8 @@ void loop(){
         while (still_watering) {
           delay(15);
           int finStatus = 0;
-          for (int i = 0; i < j; i++) {
-            finStatus += Group[i].watering_task_handler(waterTime);
+          for (IrrigationController& group : controllers) {
+            finStatus += group.watering_task_handler(waterTime);
             delay(500);
           }
           if (!finStatus) {
@@ -338,14 +336,14 @@ void loop(){
 #ifndef OFFLINE_TEST
         if (PUBDATA) {
           int reported = 0;
-          for (int i = 0; i < j; i++) {
-            if (!Group[i].wasDueThisCycle()) continue;
-            int secs = Group[i].getWateredSeconds();
-            if (HWHelper.pubInfluxData(&influx_client, String(Group[i].getName()),
+          for (IrrigationController& group : controllers) {
+            if (!group.wasDueThisCycle()) continue;
+            int secs = group.getWateredSeconds();
+            if (services.pubInfluxData(&influx_client, String(group.getName()),
                                        String("watering"), (float)secs)) {
               reported++;
             }
-            LogFire.log("water: reported group \"" + String(Group[i].getName()) + "\" = "
+            LogFire.log("water: reported group \"" + String(group.getName()) + "\" = "
                         + String(secs) + "s", 1);
           }
           if (reported) LogFire.log("water: " + String(reported) + " group report(s) published", 1);
@@ -358,20 +356,24 @@ void loop(){
   ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
   // Phase 5: SLEEP — WiFi down, peripherals off, sleep ~10 min
   ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-  HWHelper.disableWiFi();
-  HWHelper.disablePeripherals();
+  services.disableWiFi();
+  board.disablePeripherals();
 
   {
     if (!mainOn) LogFire.log("sleep: main off", 0);
     int sleepMin = (int)(measure_intervall / 60000);
-    int wakeMin = (now.tm_min + sleepMin) % 60;
-    int wakeHour = (now.tm_hour + (now.tm_min + sleepMin) / 60) % 24;
-    LogFire.log(
-      String("sleep: ") + String(sleepMin) + "min until " +
-      String(wakeHour) + ":" + (wakeMin < 10 ? "0" : "") + String(wakeMin), 1);
+    if (!timeValid) {
+      LogFire.log("sleep: " + String(sleepMin) + "min (clock unavailable)", 1);
+    } else {
+      int wakeMin = (now.tm_min + sleepMin) % 60;
+      int wakeHour = (now.tm_hour + (now.tm_min + sleepMin) / 60) % 24;
+      LogFire.log(
+        String("sleep: ") + String(sleepMin) + "min until " +
+        String(wakeHour) + ":" + (wakeMin < 10 ? "0" : "") + String(wakeMin), 1);
+    }
   }
 
-  HWHelper.system_sleep();
+  board.prepareSleep();
 #ifndef OFFLINE_TEST
   Serial.flush();
   unsigned long sleepTarget = millis() + measure_intervall;
@@ -401,15 +403,15 @@ long sensoringTask(){
   }
 
   // turn on additional systems
-  HWHelper.enablePeripherals();
-  HWHelper.enableSensor();
+  board.enablePeripherals();
+  board.enableSensor();
   // Create data vector to collect and publish later
   std::vector<SensorData> dataVec;
   std::vector<SensorData> dataVecTest;
 
   DynamicJsonDocument configf(CONF_FILE_SIZE);
   String path = String(SENS_CONFIG_PATH) + String(JSON_SUFFIX);
-  configf = HWHelper.readConfigFile(path.c_str());
+  configf = services.readConfigFile(path.c_str());
   JsonObject obj;
 
   // handle analog pins
@@ -425,7 +427,7 @@ long sensoringTask(){
       // an intentionally disabled sensor is not a fault — don't warn about it
       bool disabled = sensorConfig.containsKey("ss") && sensorConfig["ss"].as<int>() != 1;
       // create & fill data
-      SensorData data = Sensors.measurePoint(&HWHelper, id, sensorConfig);
+      SensorData data = Sensors.measurePoint(id, sensorConfig);
       if (!data.valid) {
         // misconfigured or failed read — never publish a substitute value
         if (!disabled) {
@@ -469,8 +471,8 @@ long sensoringTask(){
     }
   }
   // shut down additional systems
-  HWHelper.disablePeripherals();
-  HWHelper.disableSensor();
+  board.disablePeripherals();
+  board.disableSensor();
 
   return millis(); // finishing timestamp
 }
@@ -481,7 +483,7 @@ long sensoringTask(){
 // Duty saved before a reset or a failed pulse write may still be pending this wake.
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 bool hasPendingDuty(const struct tm& now) {
-  DynamicJsonDocument runDoc = HWHelper.readRuntimeConfig();
+  DynamicJsonDocument runDoc = services.readRuntimeConfig();
   for (JsonPair group : runDoc.as<JsonObject>()) {
     if (strcmp(group.key().c_str(), "checksum") == 0) continue;
     JsonObject state = group.value().as<JsonObject>();
@@ -500,12 +502,12 @@ bool hasPendingDuty(const struct tm& now) {
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 bool checkOverrides(bool hour_changed, int current_hour, int current_day) {
   String webPath = String(WEB_PREFIX) + "?deviceName=" + DEVICE_NAME + "&fileType=overrideConfig";
-  DynamicJsonDocument overrideDoc = HWHelper.getJSONConfig(SERVER, NODERED_PORT, webPath.c_str());
+  DynamicJsonDocument overrideDoc = services.getJSONConfig(SERVER, NODERED_PORT, webPath.c_str());
   if (!overrideDoc.is<JsonObject>() || overrideDoc.size() == 0) return false;
 
   String plantPath = String(IRRIG_CONFIG_PATH) + String(JSON_SUFFIX);
-  DynamicJsonDocument plantDoc = HWHelper.readConfigFile(plantPath.c_str());
-  DynamicJsonDocument runDoc = HWHelper.readRuntimeConfig();
+  DynamicJsonDocument plantDoc = services.readConfigFile(plantPath.c_str());
+  DynamicJsonDocument runDoc = services.readRuntimeConfig();
   if (!plantDoc.is<JsonObject>() || !runDoc.is<JsonObject>()) return false;
 
   JsonObject overrides = overrideDoc.as<JsonObject>();
@@ -519,7 +521,7 @@ bool checkOverrides(bool hour_changed, int current_hour, int current_day) {
     JsonObject entry = overrides[key].as<JsonObject>();
     const char* id = entry["id"] | "";
     if (entry["active"].as<int>() != 1 || !id[0] || entry["duration"].as<int>() <= 0) continue;
-    if (!IrrigationController::verifyScheduleConfig(group) || !group.value()["ps"].as<int16_t>()) continue;
+    if (!IrrigationController::verifyScheduleConfig(group, board) || !group.value()["ps"].as<int16_t>()) continue;
 
     JsonObject state = runDoc[key].as<JsonObject>();
     if (state["ovr"].as<int>() == 1 && state["dty"].as<int>() > 0) continue;
@@ -531,7 +533,7 @@ bool checkOverrides(bool hour_changed, int current_hour, int current_day) {
   serializeJson(clearDoc, clearPayload);
   String response;
   DynamicJsonDocument clearResult(CONF_FILE_SIZE);
-  if (!HWHelper.postJSON(SERVER, NODERED_PORT, "/bewae/clear-override", clearPayload, response) ||
+  if (!services.postJSON(SERVER, NODERED_PORT, "/bewae/clear-override", clearPayload, response) ||
       deserializeJson(clearResult, response) ||
       !clearResult["cleared"].is<JsonObject>()) {
     LogFire.log("override: claim could not be confirmed", 2);
@@ -550,7 +552,7 @@ bool checkOverrides(bool hour_changed, int current_hour, int current_day) {
     JsonObject group = plantDoc[key].as<JsonObject>();
     int combined = min(entry["duration"].as<int>(), max_total_water_time_sec);
     JsonArray lastRun = runDoc[key]["up"].as<JsonArray>();
-    const bool sameHour = lastRun.size() >= 2 && lastRun[0].as<int>() == current_hour &&
+    const bool sameHour = current_hour >= 0 && lastRun.size() >= 2 && lastRun[0].as<int>() == current_hour &&
                           lastRun[1].as<int>() == current_day;
     if (sameHour) {
       combined += constrain(runDoc[key]["dty"].as<int>(), 0, max_total_water_time_sec);
@@ -570,7 +572,7 @@ bool checkOverrides(bool hour_changed, int current_hour, int current_day) {
   }
 
   if (!accepted) return false;
-  if (!HWHelper.writeRuntimeConfig(runDoc)) {
+  if (!services.writeRuntimeConfig(runDoc)) {
     LogFire.log("override: failed to store claimed duty", 3);
     return false;
   }

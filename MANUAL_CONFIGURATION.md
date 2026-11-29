@@ -135,14 +135,16 @@ sensor would look alive but frozen.
 | `bmehum` | BME280 humidity |
 | `bmepress` | BME280 pressure |
 | `soiltemp` | DS18B20 soil temperature (1-Wire) |
-| `analog` | Direct GPIO analog pin read (`sp` = GPIO number) |
+| `analog` | Direct read of a board-supported ADC input (`sp` = GPIO number) |
 | `vanalog` | **Legacy.** MUX channel read, only implemented on the old `Helper_config1_Board1v3838` board. Board 5 has no MUX — pin expansion is done with the shift register and the sensor slots are fixed, so use `analog`. On a board without a MUX the firmware logs an error and drops the reading rather than publishing a fake 0. |
+
+The Board 5 schematic connects GPIO18 to the LDR circuit. GPIO18 is digital-only on the ESP32, so an `analog` sensor configured on that pin is skipped. [Board 5 schematic](fzz-layout/bewae3_3_board5v5_final.fzz) · [ESP32 pin capabilities](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/gpio.html#gpio-summary)
 
 ---
 
 ## Virtual Pins (vpins)
 
-Virtual pins map to shift-register outputs. The Board 5v5 and Board 1v3838 firmware drivers support pin numbers 0–15. Use only pins connected to valve or pump outputs on your hardware. One unsupported pin disables the entire group.
+Virtual pins are logical output channels. The selected board maps them to its hardware. Board 5v5 and Board 1v3838 support channels 0–15 through shift registers. The [direct GPIO example](docs/custom-board-profile.md) uses four GPIO-backed channels. Use only channels connected to valve or pump drivers on your hardware. One unsupported channel disables the entire group.
 
 Groups can share an output such as a pump. Each pulse starts only after every output in the group has been off for at least the greater of `SOLENOID_COOLDOWN` and `DRIVER_COOLDOWN`. The same minimum applies from startup.
 
@@ -183,7 +185,7 @@ Key constants in `src/config.h` that affect system behaviour:
 | `measure_intervall` | `600000` | Sensor measurement interval (ms, default 10 min) |
 | `SOLENOID_COOLDOWN` | `30000` | Minimum time between valve activations (ms) |
 | `DRIVER_COOLDOWN` | `50000` | Minimum time between driver activations (ms) |
-| `INVERT_SHIFTOUT` | `true` | Set true for negative-logic (optocoupler) relay boards |
+| `INVERT_SHIFTOUT` | `true` | Active-low polarity for the two shift-register boards |
 | `PUBDATA` | `true` | Enable InfluxDB publishing |
 | `DEBUG` | `1` | Enable serial debug output |
 

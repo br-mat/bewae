@@ -17,7 +17,12 @@
 #define SENSOR_CONTROLLER_H
 
 #include <Arduino.h>
-#include <Helper.h>
+#include <Board.h>
+#include <InfluxDbClient.h>
+#include <ArduinoJson.h>
+#include <vector>
+
+class FirmwareServices;
 #include <functional>
 #include <OneWire.h>
 #include <DallasTemperature.h>
@@ -58,7 +63,7 @@ struct SensorData {
 class BasicSensor {
   public:
     // Basic constructor that takes the name of the sensor as an argument
-    BasicSensor(HelperBase* helper, Adafruit_BME280* bmeClass, DallasTemperature DallasTemp);
+    BasicSensor(Board& board, FirmwareServices& services, Adafruit_BME280* bmeClass, DallasTemperature DallasTemp);
 
     // Basic Destructor
     virtual ~BasicSensor();
@@ -71,16 +76,16 @@ class BasicSensor {
     bool pubVector(InfluxDBClient* influx_client, const std::vector<SensorData>& sensors);
 
     // handlers
-    float analoghandler(uint8_t hardwarePin);
-    float analogVhandler(uint8_t virtualPin);
+    float analoghandler(int hardwarePin);
+    float analogVhandler(int virtualPin);
     float onewirehandler();
     float bmetemphandler();
     float bmehumhandler();
     float bmepresshandler();
 
     // measure function 
-    float measuref(HelperBase* helper, const JsonObject& sensorConfig);
-    SensorData measurePoint(HelperBase* helper, const String& id, const JsonObject& sensorConfig);
+    float measuref(const JsonObject& sensorConfig);
+    SensorData measurePoint(const String& id, const JsonObject& sensorConfig);
 
     // setters & getters
     String getSensorName() const;
@@ -92,10 +97,9 @@ class BasicSensor {
     float getValue() const;
     void setValue(float result);
 
-    // Helper config member
-    HelperBase* helper;
-
   private:
+    Board& board;
+    FirmwareServices& services;
     String sensorName; // Name of the sensor (currently unused)
     bool status;       // Status of the sensor (true = on, false = off) (currently unused)
     float result;      // result value

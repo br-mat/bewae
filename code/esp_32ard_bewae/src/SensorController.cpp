@@ -10,13 +10,15 @@
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
 #include "SensorController.h"
+#include "FirmwareServices.h"
 #include "LogFire.h"
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // BasicSensor
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Basic constructor
-BasicSensor::BasicSensor(HelperBase* helper, Adafruit_BME280* bmeClass, DallasTemperature DallasTemp) : helper(helper), bmeModule(bmeClass), ds18b20Module(DallasTemp){
+BasicSensor::BasicSensor(Board& board, FirmwareServices& services, Adafruit_BME280* bmeClass, DallasTemperature DallasTemp)
+    : board(board), services(services), bmeModule(bmeClass), ds18b20Module(DallasTemp) {
 }
 
 // Basic Destructor
@@ -24,7 +26,7 @@ BasicSensor::~BasicSensor() {}
 
 // function to publish a data point
 bool BasicSensor::pubData(InfluxDBClient* influx_client, String name, String field, float value){
-    return HWHelper.pubInfluxData(influx_client, name, field, value);
+    return services.pubInfluxData(influx_client, name, field, value);
 }
 
 // funciton to publish a whole data vector
@@ -70,7 +72,7 @@ bool BasicSensor::pubVector(InfluxDBClient* influx_client, const std::vector<Sen
     // Connectivity is a property of the batch, not of each point. connectWifi()
     // burns ~7.8s of retries when the network is down, so paying it per sensor
     // would waste minutes of battery per cycle during an outage.
-    if (!HWHelper.connectWifi()) {
+    if (!services.connectWifi()) {
         LogFire.log("influx: WiFi unavailable, dropping " + String(queue.size())
                     + " point(s) this cycle (" + String(failed) + " already invalid)", 3);
         return false;
@@ -78,7 +80,7 @@ bool BasicSensor::pubVector(InfluxDBClient* influx_client, const std::vector<Sen
 
     for (size_t i = 0; i < queue.size(); i++) {
         const SensorData* s = queue[i];
-        if (HWHelper.pubInfluxData(influx_client, s->name, s->field, s->data)) {
+        if (services.pubInfluxData(influx_client, s->name, s->field, s->data)) {
             written++;
             continue;
         }
@@ -105,21 +107,21 @@ bool BasicSensor::pubVector(InfluxDBClient* influx_client, const std::vector<Sen
 
 
 // handlers
-float BasicSensor::analoghandler(uint8_t hardwarePin){
-    helper->disableWiFi(); // make sure to be able to use adc2 pins
-    helper->enablePeripherals();
-    helper->enableSensor();
+float BasicSensor::analoghandler(int hardwarePin){
+    services.disableWiFi(); // make sure to be able to use adc2 pins
+    board.enablePeripherals();
+    board.enableSensor();
     delay(3);
     // Read the value from the specified pin
-    float resultm = helper->readAnalogRoutine(hardwarePin);
-
-    return resultm;
+    const int value = board.readAnalog(hardwarePin);
+    if (value < 0) return NAN;
+    return value;
 }
 
-float BasicSensor::analogVhandler(uint8_t virtualPin){
+float BasicSensor::analogVhandler(int virtualPin){
     // measurement performed either default or relative (in %); in case of problems increase delay of controll_mux
-    int resultm = -1;
-    helper->controll_mux(virtualPin, "read", &resultm); // use virtualPin on MUX and read its value
+    services.disableWiFi();
+    const int resultm = board.readMux(virtualPin);
 
     // Boards without a MUX inherit the stub, which reports -1. Do not pass that on as data.
     if (resultm < 0) {
@@ -132,7 +134,8 @@ float BasicSensor::analogVhandler(uint8_t virtualPin){
 }
 
 float BasicSensor::onewirehandler(){
-    HWHelper.enablePeripherals();
+    if (board.oneWirePin < 0) return NAN;
+    board.enablePeripherals();
     this->ds18b20Module.begin();
     delayMicroseconds(200); // give sensor time to start up
 
@@ -155,8 +158,9 @@ float BasicSensor::onewirehandler(){
 }
 
 float BasicSensor::bmetemphandler(){
-    HWHelper.enablePeripherals();
-    HWHelper.enableSensor();
+    if (!board.hasBme280) return NAN;
+    board.enablePeripherals();
+    board.enableSensor();
     delay(1); // give sensor time to settle
     if (!bmeModule->begin(BME280_I2C_ADDRESS)) {
         LogFire.log("sensor: BME280 not found (temp), check wiring", 2);
@@ -168,8 +172,9 @@ float BasicSensor::bmetemphandler(){
 }
 
 float BasicSensor::bmehumhandler(){
-    HWHelper.enablePeripherals();
-    HWHelper.enableSensor();
+    if (!board.hasBme280) return NAN;
+    board.enablePeripherals();
+    board.enableSensor();
     delay(1); // give sensor time to settle
     if (!bmeModule->begin(BME280_I2C_ADDRESS)) {
         LogFire.log("sensor: BME280 not found (hum), check wiring", 2);
@@ -181,8 +186,9 @@ float BasicSensor::bmehumhandler(){
 }
 
 float BasicSensor::bmepresshandler(){
-    HWHelper.enablePeripherals();
-    HWHelper.enableSensor();
+    if (!board.hasBme280) return NAN;
+    board.enablePeripherals();
+    board.enableSensor();
     delay(1); // give sensor time to settle
     if (!bmeModule->begin(BME280_I2C_ADDRESS)) {
         LogFire.log("sensor: BME280 not found (press), check wiring", 2);
@@ -193,7 +199,7 @@ float BasicSensor::bmepresshandler(){
     return val;
 }
 
-float BasicSensor::measuref(HelperBase* helper, const JsonObject& sensorConfig) {
+float BasicSensor::measuref(const JsonObject& sensorConfig) {
     int additive_ = 0;
     float factor_ = 1.0;
     int high_limit_;
@@ -231,8 +237,8 @@ float BasicSensor::measuref(HelperBase* helper, const JsonObject& sensorConfig) 
         return NAN;
     }
     if (sensorConfig.containsKey("sp")) {
-        virtualPin_ = sensorConfig["sp"].as<uint16_t>();
-        hardwarePin_ = sensorConfig["sp"].as<uint16_t>();
+        virtualPin_ = sensorConfig["sp"].as<int>();
+        hardwarePin_ = sensorConfig["sp"].as<int>();
     } else {
         LogFire.log("measuref: 'sp' missing in sensor config", 2);
         return NAN;
@@ -240,7 +246,7 @@ float BasicSensor::measuref(HelperBase* helper, const JsonObject& sensorConfig) 
     if (sensorConfig.containsKey("sm")) {
         String mode = sensorConfig["sm"];
         if (mode == String("analog")) {
-            if (!HWHelper.checkAnalogPin(hardwarePin_)) {
+            if (!board.checkAnalogPin(hardwarePin_)) {
                 LogFire.log("measuref: invalid analog pin " + String(hardwarePin_), 2);
                 return NAN;
             }
@@ -296,7 +302,7 @@ float BasicSensor::measuref(HelperBase* helper, const JsonObject& sensorConfig) 
     return measurmentPub;
 }
 
-SensorData BasicSensor::measurePoint(HelperBase* helper, const String& id, const JsonObject& sensorConfig){
+SensorData BasicSensor::measurePoint(const String& id, const JsonObject& sensorConfig){
     String name_;
     String field_;
 
@@ -326,7 +332,7 @@ SensorData BasicSensor::measurePoint(HelperBase* helper, const String& id, const
 
     // create and fill dataPoint
     SensorData dataPoint;
-    dataPoint.data = measuref(helper, sensorConfig);
+    dataPoint.data = measuref(sensorConfig);
     dataPoint.valid = !isnan(dataPoint.data) && name_.length() > 0;
     dataPoint.name = name_;
     dataPoint.field = field_;

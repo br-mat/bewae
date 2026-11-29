@@ -60,6 +60,8 @@ bewae/
 
 The current supported PCB is **Board 5** (`bewae3_3_board5v5_final.fzz`) — compact main board with onboard I2C + 1-Wire, 2× 5V / 2× 3V sensor slots, LDR, and up to 8 valve/pump outputs expandable via shift register. Gerber files for manufacturing are included in `fzz-layout/`.
 
+For a plain ESP32 DevKit with external drivers, see the [custom board profile](docs/custom-board-profile.md) for one pump, three valves, and an optional moisture sensor.
+
 ---
 
 ## Setup

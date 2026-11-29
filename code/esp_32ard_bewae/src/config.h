@@ -79,8 +79,8 @@
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // Board / hardware selection — change this one line to switch hardware configuration
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
-// Supported:  Helper_config1_Board5v5  (Board 5, current)
-// Legacy:     Helper_config1_Board1v3838, Helper_config1_main  (active installs only)
+// Supported: Helper_config1_Board5v5 and Helper_config1_Board1v3838
+// GPIO example: select esp32doit-devkit-v1-gpio in PlatformIO
 #ifndef HW_BOARD
 #define HW_BOARD Helper_config1_Board5v5
 #endif

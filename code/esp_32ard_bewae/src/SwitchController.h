@@ -12,7 +12,7 @@
 #define SWITCHCONTROLLER_H
 
 #include <ArduinoJson.h>
-#include <Helper.h>
+#include <FirmwareServices.h>
 
 class SwitchController {
   private:
@@ -24,11 +24,11 @@ class SwitchController {
     bool irrigation_system_switch = false; // irrigation system switch
     bool placeholder3 = false; // switch
 
-    HelperBase* helper;
+    FirmwareServices* helper;
 
   public:
     // Constructor
-    SwitchController(HelperBase* helper);
+    SwitchController(FirmwareServices* helper);
 
     // SAVE SWITCH SETTINGS TO CONFIG FILE:
     bool saveSwitches();
