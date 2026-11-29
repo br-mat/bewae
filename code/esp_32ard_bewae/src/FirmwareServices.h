@@ -89,7 +89,7 @@ public:
     bool updateConfig(const char* fileType);
     // fetch device-level _ts from server (lightweight, ~50 bytes); empty string on failure
     String getRemoteTs(const char* deviceName);
-    // true only if all three local config slices exist and parse as non-empty objects
+    // true if the local slices are usable, including checksummed empty plant and sensor lists
     bool localConfigUsable();
     // last successfully synced server _ts, stored on SPIFFS next to the config files
     String readLocalTs();

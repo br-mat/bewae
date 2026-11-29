@@ -705,12 +705,16 @@ bool FirmwareServices::updateConfig(const char* fileType){
       LogFire.log("updateConfig: failed to fetch " + String(fileType) + " from server", 2);
       return false;
     }
-    // The server answers with "{}" when deviceName/fileType is unknown (e.g. DEVICE_NAME
-    // does not match "dn" on the Pi). Writing that would erase the local fallback config,
-    // so treat an empty object as a failed fetch and keep what is on SPIFFS.
+    // Older servers answer with "{}" when the device or section is unknown.
+    // The current server sends a checksum-only object for an intentionally empty list.
     if(!newdoc.is<JsonObject>() || newdoc.as<JsonObject>().size() == 0){
       LogFire.log("updateConfig: server returned empty config for " + String(fileType)
                   + " (check deviceName \"" + String(DEVICE_NAME) + "\"), keeping local file", 3);
+      return false;
+    }
+    if (newdoc.as<JsonObject>().size() == 1 && newdoc.containsKey("checksum") &&
+        (strcmp(fileType, DEVICE_CONFIG_PATH) == 0 || !verifyChecksum(newdoc))) {
+      LogFire.log("updateConfig: invalid empty list for " + String(fileType), 3);
       return false;
     }
     // Write the updated JSON data to the config file
@@ -760,8 +764,10 @@ bool FirmwareServices::localConfigUsable() {
       return false;
     }
     DynamicJsonDocument doc = FirmwareServices::readConfigFile(path.c_str());
-    // A slice holding only "checksum" (or nothing) carries no usable config.
-    if (doc.isNull() || !doc.is<JsonObject>() || doc.as<JsonObject>().size() < 2) {
+    const size_t size = doc.as<JsonObject>().size();
+    const bool emptyList = strcmp(slices[i], DEVICE_CONFIG_PATH) != 0 && size == 1 &&
+                           doc["checksum"].is<const char*>() && verifyChecksum(doc);
+    if (size < 2 && !emptyList) {
       LogFire.log("localConfig: " + path + " empty/unusable", 2);
       return false;
     }
