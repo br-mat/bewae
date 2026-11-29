@@ -1,6 +1,6 @@
 # bewae — Configuration Reference
 
-This document covers the manual configuration of the bewae system. Under normal use, all settings are managed through the [web config page](README.md#web-configuration). This reference is for direct file editing, debugging, or initial setup.
+Fields for setup and troubleshooting. Use the [web configuration page](README.md#web-configuration) for routine edits.
 
 ---
 
@@ -15,7 +15,9 @@ The ESP32 stores its configuration in the internal flash filesystem (SPIFFS). Fi
 | `sensorConfig.Json` | Sensor definitions |
 | `running.Json` | Runtime state (managed automatically) |
 
-The ESP32 polls the Raspberry Pi on each wake, including while the master switch is off. It refreshes its local configuration before evaluating the switches or accepting a Water Now request.
+The ESP32 polls the Raspberry Pi on each wake, including while the master switch is off. It refreshes its local configuration before evaluating the switches or accepting a manual watering request.
+
+Node-RED’s full config is keyed by device ID. Each entry contains `deviceConfig`, `plantConfig`, and `sensorConfig`. Node-RED manages `_ts` and `overrideConfig`.
 
 Before each pulse, the ESP32 commits the group's remaining duty to `running.Json`. A failed write skips the pulse. After a reset, the device resumes from the saved remainder, so a pulse interrupted by power loss may deliver less water than requested.
 
@@ -23,7 +25,7 @@ Before each pulse, the ESP32 commits the group's remaining duty to `running.Json
 
 ## deviceConfig.Json
 
-Controls the device identity and system switches.
+Controls the display name and system switches. The server key must match the firmware’s `DEVICE_NAME`.
 
 ```json
 {
@@ -37,8 +39,8 @@ Controls the device identity and system switches.
 
 | Field | Type | Description |
 |---|---|---|
-| `dn` | string | Device name — must match the name configured in Node-RED |
-| `main` | bool | Master switch — enables/disables the entire system |
+| `dn` | string | Display name shown in the device selector. |
+| `main` | bool | Master switch for watering and measurements. Config sync continues while it is off. |
 | `irig` | bool | Irrigation switch — enables/disables watering |
 | `mssr` | bool | Datalogging switch — enables/disables sensor measurements |
 | `dmmy` | bool | Placeholder switch (unused) |
@@ -47,7 +49,7 @@ Controls the device identity and system switches.
 
 ## plantConfig.Json
 
-Defines irrigation groups. Keep each numeric group key stable so pending Water Now requests and saved runtime duty stay associated with the same group.
+Defines irrigation groups. Keep each numeric group key stable so pending manual watering requests and saved runtime duty stay associated with the same group.
 
 ```json
 {
@@ -57,9 +59,8 @@ Defines irrigation groups. Keep each numeric group key stable so pending Water N
     "pp": [0, 5],
     "pw": 20,
     "wt": 262208,
-    "pls": 2,
+    "pls": 100,
     "pts": 1.5,
-    "kc": 1.05,
     "ignore_rain": false,
     "moisture_sensor": "moisture",
     "wm": 1.0
@@ -72,26 +73,20 @@ Defines irrigation groups. Keep each numeric group key stable so pending Water N
 | `pn` | string | Group name |
 | `ps` | bool | Active state — 1 to include in watering cycles |
 | `pp` | array | Virtual pin numbers mapped to valve/pump outputs. Every pin must be supported by the selected board driver. |
-| `pw` | int | Watering duration in seconds per cycle |
+| `pw` | int | Base duration in seconds per scheduled run at a 1.0× adjustment. Set this per zone to account for outlet flow and how much water the zone needs. |
 | `wt` | int | Timetable — 24-bit integer, each bit is one hour (bit 0 = midnight) |
-| `pls` | int | Plant size (informational, used for ET scaling) |
-| `pts` | float | Pot size (informational, used for ET scaling) |
-| `kc` | float | Crop coefficient (FAO-56) — scales ET per plant type (tomatoes ~1.05, herbs ~0.7) |
+| `pls` | int | Demand scale (0–100%). Start at 100 and lower it for a zone that needs less than its usual watering amount, such as young plants. |
+| `pts` | float | Pot size recorded for reference. Use `pw` and `pls` to tune duration. |
+| `kc` | float | Legacy crop coefficient. The current Pi multiplier ignores this field. |
 | `ignore_rain` | bool | If true, rain forecast does not reduce `wm` for this group |
-| `moisture_sensor` | string | InfluxDB field name of the moisture sensor for this group (`"none"` to disable) |
-| `wm` | float | Weather multiplier — Pi-computed, range 0.0–2.0. Actual watering time = `pw × wm` |
+| `moisture_sensor` | string | Optional InfluxDB field name of the calibrated moisture sensor. Leave blank for forecast-only watering. |
+| `wm` | float | Pi-computed adjustment for forecast demand, rain exposure, and `pls`. The ESP32 applies `pw × wm` to scheduled runs, with an effective multiplier range of 0.0–2.0. |
+
+For a linked soil sensor, set `wet_threshold` in the [Pi script configuration](code/pi_scripts/Readme.md#configuration---configjson). The default is 75%. Two recent valid readings above the threshold set `wm` to 0.
 
 ### Timetable examples
 
-```
-Hour:       23 22 21 20 19 18 17 16 15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
-Bit:        23 22 21 20 19 18 17 16 15 14 13 12 11 10  9  8  7  6  5  4  3  2  1  0
-
-Water at 6:00 and 18:00  →  0b000000001000000001000000  =  262208
-Water at 8:00 only       →  0b000000000000000100000000  =  256
-```
-
-The script `code/pi_scripts/hourlisttoBIN.py` can convert a list of hours to the correct integer value.
+Add `1 << hour` for each selected hour. At 06:00 and 18:00, `wt` is `262208`. At 08:00 only, it is `256`. Use [hourlisttoBIN.py](code/pi_scripts/hourlisttoBIN.py) to convert a list of hours.
 
 ---
 
@@ -119,13 +114,7 @@ Defines sensor measurement points. Each key is a numeric sensor index.
 | `ll` | int | Raw value mapped to **100%** — the wet end for capacitive soil sensors |
 | `ss` | bool | Sensor active — 0 disables this measurement point |
 
-When both `hl` and `ll` are non-zero, the output is a percentage between 0–100.
-Capacitive soil sensors read *higher* raw values when dry, which is why `hl`
-(dry) maps to 0% and `ll` (wet) maps to 100%.
-
-`ll` must be smaller than `hl`. An inverted pair is rejected and the reading is
-dropped — `constrain()` would otherwise pin every measurement to `ll` and the
-sensor would look alive but frozen.
+When both limits are nonzero, the firmware maps the reading to 0–100%. Keep the wet value `ll` below the dry value `hl`. The firmware drops readings with inverted calibration.
 
 ### Sensor modes
 
@@ -136,7 +125,7 @@ sensor would look alive but frozen.
 | `bmepress` | BME280 pressure |
 | `soiltemp` | DS18B20 soil temperature (1-Wire) |
 | `analog` | Direct read of a board-supported ADC input (`sp` = GPIO number) |
-| `vanalog` | **Legacy.** MUX channel read, only implemented on the old `Helper_config1_Board1v3838` board. Board 5 has no MUX — pin expansion is done with the shift register and the sensor slots are fixed, so use `analog`. On a board without a MUX the firmware logs an error and drops the reading rather than publishing a fake 0. |
+| `vanalog` | MUX channel read on legacy Board 1v3838. Unsupported boards drop the reading. |
 
 The Board 5 schematic connects GPIO18 to the LDR circuit. GPIO18 is digital-only on the ESP32, so an `analog` sensor configured on that pin is skipped. [Board 5 schematic](fzz-layout/bewae3_3_board5v5_final.fzz) · [ESP32 pin capabilities](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/peripherals/gpio.html#gpio-summary)
 
@@ -144,7 +133,7 @@ The Board 5 schematic connects GPIO18 to the LDR circuit. GPIO18 is digital-only
 
 ## Virtual Pins (vpins)
 
-Virtual pins are logical output channels. The selected board maps them to its hardware. Board 5v5 and Board 1v3838 support channels 0–15 through shift registers. The [direct GPIO example](docs/custom-board-profile.md) uses four GPIO-backed channels. Use only channels connected to valve or pump drivers on your hardware. One unsupported channel disables the entire group.
+Virtual pins are logical output channels. Board 5v5 and the legacy Board 1v3838 profile map channels 0–15 through shift registers. The [direct GPIO example](docs/custom-board-profile.md) uses four GPIO-backed channels. Use only channels connected to valve or pump drivers on your hardware. One unsupported channel disables the entire group.
 
 Groups can share an output such as a pump. Each pulse starts only after every output in the group has been off for at least the greater of `SOLENOID_COOLDOWN` and `DRIVER_COOLDOWN`. The same minimum applies from startup.
 
@@ -152,24 +141,7 @@ Groups can share an output such as a pump. Each pulse starts only after every ou
 
 ## connection.h — Network & Service Settings
 
-Edit `src/connection.h` to set credentials. Values in the template can also be set via `platformio.ini` build flags. Existing headers that define `ssid` still work.
-
-```cpp
-#define BEWAE_WIFI_SSID "your-wifi-ssid"
-#define wifi_password  "your-wifi-password"
-#define SERVER         "192.168.1.x"     // Raspberry Pi IP
-#define NODERED_PORT   1880              // Node-RED port
-#define WEB_PREFIX     "/bewae/get-config"
-
-#define NTP_Server     "at.pool.ntp.org"
-
-#define INFLUXDB_URL   "http://192.168.1.x:8086"
-#define INFLUXDB_DB_NAME "your-bucket"
-#define INFLUXDB_TOKEN "your-token"
-#define INFLUXDB_ORG   "your-org"
-
-#define DEVICE_NAME    "MyDevice"        // must match dn in deviceConfig.Json
-```
+Copy [connection.template.h](code/esp_32ard_bewae/src/connection.template.h) to the gitignored `src/connection.h`. Set Wi-Fi, service endpoints, and `DEVICE_NAME`, which must match the server’s device key. Values in the template can also be set with PlatformIO build flags. Existing headers that define `ssid` still work.
 
 ---
 
@@ -179,7 +151,7 @@ Key constants in `src/config.h` that affect system behaviour:
 
 | Constant | Default | Description |
 |---|---|---|
-| `HW_BOARD` | `Helper_config1_Board5v5` | Hardware class — select your PCB variant |
+| `HW_BOARD` | `Helper_config1_Board5v5` | Board class selected by the [PlatformIO environment](README.md#1-esp32-firmware) |
 | `max_groups` | `32` | Maximum number of irrigation groups |
 | `max_active_time_sec` | `50` | Hard limit for solenoid on-time (seconds) |
 | `measure_intervall` | `600000` | Sensor measurement interval (ms, default 10 min) |
@@ -191,6 +163,6 @@ Key constants in `src/config.h` that affect system behaviour:
 
 ---
 
-## Pi Scripts — monitoring_config.JSON
+## Pi Scripts — config.json
 
 See [`code/pi_scripts/Readme.md`](code/pi_scripts/Readme.md) for the full field reference and cron setup.
