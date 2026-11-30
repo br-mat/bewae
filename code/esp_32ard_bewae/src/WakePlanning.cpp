@@ -10,10 +10,7 @@ bool measurementDue(uint32_t now_ms, uint32_t anchor_ms, uint32_t interval_ms,
 }
 
 SleepPlan planSleep(std::optional<uint32_t> pulseIn_ms, uint32_t measurementIn_ms,
-                    uint32_t longSleep_ms, uint32_t floor_ms, uint32_t shortSleepLimit_ms) {
-  if (pulseIn_ms) {
-    const uint32_t sleep = std::max(floor_ms, std::min(*pulseIn_ms, measurementIn_ms));
-    return {sleep, sleep <= shortSleepLimit_ms};
-  }
-  return {std::max(floor_ms, std::min(longSleep_ms, measurementIn_ms)), false};
+                    uint32_t longSleep_ms, uint32_t floor_ms) {
+  if (pulseIn_ms) return {std::max(floor_ms, std::min(*pulseIn_ms, measurementIn_ms))};
+  return {std::max(floor_ms, std::min(longSleep_ms, measurementIn_ms))};
 }

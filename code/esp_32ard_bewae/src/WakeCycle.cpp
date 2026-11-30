@@ -34,7 +34,6 @@ Limits wakeLimits() {
   limits.measureToleranceMs = MEASURE_TOLERANCE_MS;
   limits.longSleepMs = LONG_SLEEP_MS;
   limits.sleepFloorMs = SLEEP_FLOOR_MS;
-  limits.shortSleepMs = SHORT_SLEEP_MS;
   return limits;
 }
 
@@ -282,12 +281,11 @@ void WakeCycle::storeMarkerIfDirty() {
 void WakeCycle::sleep(const SleepPlan& plan) {
   // During a cycle the rails stay on, as before the refactor (D10).
   const bool dutyPending = !logic.duty().idle();
-  LogFire.log("sleep: " + String(plan.sleep_ms / 1000UL) + "s" + (dutyPending ? " (cycle open)" : "") +
-              (plan.keepWifi ? ", WiFi kept" : ""), 1);
-  if (dutyPending) {
-    if (!plan.keepWifi) services.disableWiFi();
-  } else {
-    services.disableWiFi();
+  LogFire.log("sleep: " + String(plan.sleep_ms / 1000UL) + "s" + (dutyPending ? " (cycle open)" : ""), 1);
+  // Wi-Fi goes off before every sleep. A connection kept across a manual light sleep was dead after the
+  // wake on the bench, so the sync failed and Master off could not stop a running cycle.
+  services.disableWiFi();
+  if (!dutyPending) {
     board.disablePeripherals();
     board.prepareSleep();
   }

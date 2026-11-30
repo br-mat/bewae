@@ -26,7 +26,7 @@ static int checks = 0, failures = 0;
   } while (0)
 
 static const uint32_t kMinute = 60000;
-static const Limits kLimits{50, 300, 50000, 30 * kMinute, 10 * kMinute, 2000, 10 * kMinute, 1000, kMinute};
+static const Limits kLimits{50, 300, 50000, 30 * kMinute, 10 * kMinute, 2000, 10 * kMinute, 1000};
 
 static ZoneView zone(const std::string& key, uint32_t mask, uint16_t seconds, bool due = true) {
   ZoneView z;
@@ -107,7 +107,7 @@ struct Device {
   std::vector<Report> sent;
   std::vector<LogLine> logs;
   ReportQueue queue{32};
-  SleepPlan lastSleep{0, false};
+  SleepPlan lastSleep{0};
 
   explicit Device(uint32_t start = 1000) : now(start) { boot(); }
 
@@ -340,27 +340,15 @@ static void testPlanning() {
   CHECK(!measurementDue(anchor + interval, anchor, interval, tolerance, true, false));
   CHECK(measurementDue(anchor, anchor, 1000, 2000, true, true));   // tolerance above interval
 
-  const uint32_t longSleep = 10 * kMinute, floor = 1000, shortLimit = kMinute;
-  SleepPlan plan = planSleep(200u, interval, longSleep, floor, shortLimit);
-  CHECK(plan.sleep_ms == floor && plan.keepWifi);
-  plan = planSleep(0u, interval, longSleep, floor, shortLimit);
-  CHECK(plan.sleep_ms == floor && plan.keepWifi);
-  plan = planSleep(50000u, interval, longSleep, floor, shortLimit);
-  CHECK(plan.sleep_ms == 50000 && plan.keepWifi);
-  plan = planSleep(kMinute, interval, longSleep, floor, shortLimit);
-  CHECK(plan.sleep_ms == kMinute && plan.keepWifi);
-  plan = planSleep(kMinute + 1, interval, longSleep, floor, shortLimit);
-  CHECK(plan.sleep_ms == kMinute + 1 && !plan.keepWifi);
-  plan = planSleep(5 * kMinute, 2 * kMinute, longSleep, floor, shortLimit);   // measurement first
-  CHECK(plan.sleep_ms == 2 * kMinute && !plan.keepWifi);
-  plan = planSleep(std::nullopt, interval, longSleep, floor, shortLimit);
-  CHECK(plan.sleep_ms == longSleep && !plan.keepWifi);
-  plan = planSleep(std::nullopt, 20 * kMinute, longSleep, floor, shortLimit);
-  CHECK(plan.sleep_ms == longSleep && !plan.keepWifi);
-  plan = planSleep(std::nullopt, 3 * kMinute, longSleep, floor, shortLimit);
-  CHECK(plan.sleep_ms == 3 * kMinute && !plan.keepWifi);
-  plan = planSleep(std::nullopt, 0, longSleep, floor, shortLimit);
-  CHECK(plan.sleep_ms == floor && !plan.keepWifi);
+  const uint32_t longSleep = 10 * kMinute, floor = 1000;
+  CHECK(planSleep(200u, interval, longSleep, floor).sleep_ms == floor);
+  CHECK(planSleep(0u, interval, longSleep, floor).sleep_ms == floor);
+  CHECK(planSleep(50000u, interval, longSleep, floor).sleep_ms == 50000);
+  CHECK(planSleep(5 * kMinute, 2 * kMinute, longSleep, floor).sleep_ms == 2 * kMinute);   // measurement first
+  CHECK(planSleep(std::nullopt, interval, longSleep, floor).sleep_ms == longSleep);
+  CHECK(planSleep(std::nullopt, 20 * kMinute, longSleep, floor).sleep_ms == longSleep);
+  CHECK(planSleep(std::nullopt, 3 * kMinute, longSleep, floor).sleep_ms == 3 * kMinute);
+  CHECK(planSleep(std::nullopt, 0, longSleep, floor).sleep_ms == floor);
 }
 
 static void testReportQueue() {
@@ -438,7 +426,7 @@ static void testSharedPump() {
   d.zones = {zone("a", 0b011, 50), zone("b", 0b101, 50)};   // output 0 = shared pump
   CHECK(d.wake() == HourResult::WaitingForMarker);
   CHECK(d.pulses.size() == 1 && d.pulses[0].pulse.key == "a");   // one pulse per pass, not two
-  CHECK(d.lastSleep.sleep_ms == kLimits.cooldownMs && d.lastSleep.keepWifi);
+  CHECK(d.lastSleep.sleep_ms == kLimits.cooldownMs);
   d.sleep();
   d.now -= 1;          // one millisecond early: the pump is still cooling down
   d.wake();
@@ -697,7 +685,7 @@ static void testSwitchOffDuringCycle() {
   CHECK(a && a->reason == CancelReason::SwitchOff && a->delivered_s == 50 && a->undelivered_s == 70);
   CHECK(d.sent.size() == 2 && d.sent[1].name == "zone-a" && d.sent[1].seconds == 50);   // partial report
   CHECK(d.stored() == sched(8, 30, false));                                              // marker closed
-  CHECK(d.lastSleep.sleep_ms == kLimits.longSleepMs && !d.lastSleep.keepWifi);
+  CHECK(d.lastSleep.sleep_ms == kLimits.longSleepMs);
 
   d.irrigation = true;
   d.now += 5 * kMinute;
@@ -724,7 +712,7 @@ static void testUnreadableConfigDuringCycle() {
     ++wakes;
     if (d.now - progress < kLimits.stallMs) {
       CHECK(d.logic->duty().find("a") && d.logic->duty().find("a")->total() == 250);
-      CHECK(d.lastSleep.sleep_ms == kLimits.longSleepMs && !d.lastSleep.keepWifi);
+      CHECK(d.lastSleep.sleep_ms == kLimits.longSleepMs);
     }
     d.sleep();
   }
@@ -1089,6 +1077,50 @@ static void testUnreadableMarkerSkewedClock() {
   CHECK(d.delivered("a") == 60);
 }
 
+// The clock gives only the day of the month, so across a month end the neighbour hour's day is unknown.
+// Every day it could be is blocked.
+static void testUnreadableMarkerMonthEnd() {
+  const char* corrupt = "{\"v\":2,\"sched\":{\"h\":99,\"d\":30},\"open\":false}";
+
+  // Hour 0 of the 1st ran; the first reading after the reboot is an hour behind (23:xx on the 31st).
+  Device d;
+  d.now += kMinute;
+  d.clock = Clock{true, 0, 1};
+  d.zones = {zone("a", 0b01, 60)};
+  d.runCycle();
+  d.disk = corrupt;
+  d.now += kMinute;
+  d.boot();
+  d.clock = Clock{true, 23, 31};
+  d.zones[0].dueThisHour = false;
+  d.now += kMinute;
+  CHECK(d.wake() == HourResult::Blocked);
+  d.clock = Clock{true, 0, 1};
+  d.zones[0].dueThisHour = true;
+  d.sleep();
+  CHECK(d.wake() == HourResult::AlreadyDone);
+  CHECK(d.delivered("a") == 60);
+
+  // Hour 23 of the 30th (a 30-day month) ran; the first reading is an hour ahead (00:xx on the 1st).
+  Device e;
+  e.now += kMinute;
+  e.clock = Clock{true, 23, 30};
+  e.zones = {zone("a", 0b01, 60)};
+  e.runCycle();
+  e.disk = corrupt;
+  e.now += kMinute;
+  e.boot();
+  e.clock = Clock{true, 0, 1};
+  e.zones[0].dueThisHour = false;
+  e.now += kMinute;
+  CHECK(e.wake() == HourResult::Blocked);
+  e.clock = Clock{true, 23, 30};
+  e.zones[0].dueThisHour = true;
+  e.sleep();
+  CHECK(e.wake() == HourResult::AlreadyDone);
+  CHECK(e.delivered("a") == 60);
+}
+
 // A claim the server never confirms keeps the marker open, instead of writing open and closed on
 // every wake (about 100,000 flash writes a year while the server misbehaves).
 static void testFailedClaimDoesNotWearFlash() {
@@ -1153,6 +1185,7 @@ int main() {
   testMeasurementGrid();
   testSharedPumpTakesTurns();
   testUnreadableMarkerSkewedClock();
+  testUnreadableMarkerMonthEnd();
   testFailedClaimDoesNotWearFlash();
 
   std::printf("%d checks, %d failed\n", checks, failures);

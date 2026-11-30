@@ -72,7 +72,7 @@ WakeCycle* wakeCycle = nullptr;
 
 // sensoring implementation, returns timestamp of next event in UL
 long sensoringTask();
-// name of the last reset reason, for the "watering interrupted" boot warning
+// name of the last reset reason, for the boot warning after a restart with an open marker
 const char* resetReasonName(esp_reset_reason_t reason);
 
 //######################################################################################################################
@@ -191,14 +191,16 @@ void setup() {
     const BootRead read = decodeMarker(services.readRuntimeConfig(), stored);
     switch (wakeLogic->onBoot(read, stored)) {
       case BootReport::Interrupted:
-        LogFire.log(String("boot: watering cycle was interrupted (reset reason ") +
+        // open:true also covers a manual request that was being claimed, before anything ran.
+        LogFire.log(String("boot: restart during a watering cycle or a manual claim (reset reason ") +
                     resetReasonName(esp_reset_reason()) + ", sched " +
                     (stored.hasSched ? "h=" + String(stored.schedHour) + " d=" + String(stored.schedDay)
                                      : String("none")) +
                     "), nothing resumes", 2);
         break;
       case BootReport::Unreadable:
-        LogFire.log("boot: running.Json unreadable, the first hour with a valid clock gets no scheduled watering", 3);
+        LogFire.log("boot: running.Json unreadable, the first hour with a valid clock and the hours either side "
+                    "get no scheduled watering", 3);
         break;
       case BootReport::Normal:
         break;

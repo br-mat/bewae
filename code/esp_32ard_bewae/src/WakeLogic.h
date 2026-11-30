@@ -31,7 +31,6 @@ struct Limits {
   uint32_t measureToleranceMs;
   uint32_t longSleepMs;
   uint32_t sleepFloorMs;
-  uint32_t shortSleepMs;        // keepWifi up to this sleep length
 };
 
 struct Clock {
@@ -58,7 +57,8 @@ struct LogLine {
   std::string text;
 };
 
-// What onBoot() found, for the shell's boot log line (it adds the reset reason).
+// What onBoot() found, for the shell's boot log line (it adds the reset reason). Interrupted means the
+// marker was open: a cycle was running, or a manual request was being claimed and nothing ran yet.
 enum class BootReport : uint8_t { Normal, Interrupted, Unreadable };
 
 enum class HourResult : uint8_t {
@@ -113,6 +113,7 @@ class WakeLogic {
   };
 
   static bool switchesOn(const WakeInputs& in) { return in.master && in.irrigation; }
+  void blockAround(const Hour& now);   // the hour and its neighbours, after an unreadable marker
   void rememberHour(const Hour& hour);
   bool hourEvaluated(const Hour& hour) const;
   bool pulsePossible(const WakeInputs& in) const;

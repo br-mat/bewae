@@ -21,9 +21,9 @@ The ESP32 polls the Raspberry Pi on each wake, including while the master switch
 
 Node-RED’s full config is keyed by device ID. Each entry contains `deviceConfig`, `plantConfig`, and `sensorConfig`. Node-RED manages `_ts` and `overrideConfig`.
 
-`running.Json` holds only a small marker, for example `{"v":2,"sched":{"h":13,"d":30},"open":true}`. `sched` is the last scheduled hour that was evaluated (hour `h` on day `d` of the month), and `open` says whether a watering cycle is running. The file is written at most twice per cycle. The remaining duty is not saved.
+`running.Json` holds only a small marker, for example `{"v":2,"sched":{"h":13,"d":30},"open":true}`. `sched` is the last scheduled hour that was evaluated (hour `h` on day `d` of the month), and `open` says whether a watering cycle is running or a manual request is being claimed. The file is written at most twice per cycle. The remaining duty is not saved.
 
-After a restart during a cycle, the device cancels the rest of that cycle and logs the reset reason (brownout, power-on and so on). Nothing resumes. A scheduled hour is never watered twice, also across reboots. A `running.Json` in the old format, or a damaged one, counts as unreadable. That skips scheduled watering once, for the first hour with a valid clock and the hour either side of it, because the first reading may be an hour off. If the marker cannot be written, the scheduled run is held back and retried at the next wake while its hour lasts. It never waters without the marker.
+After a restart during a cycle, the device cancels the rest of that cycle and logs the reset reason (brownout, power-on and so on). Nothing resumes. A scheduled hour is never watered twice, also across reboots. A `running.Json` in the old format, or a damaged one, counts as unreadable. That skips scheduled watering once, for the first hour with a valid clock and the hour either side of it, because the first reading may be an hour off. When you upgrade from the old format, flash when neither the current nor the next hour has scheduled watering. If the marker cannot be written, the scheduled run is held back and retried at the next wake while its hour lasts. It never waters without the marker.
 
 ---
 
@@ -170,7 +170,6 @@ Key constants in `src/config.h` that affect system behaviour:
 | `STALL_TIMEOUT_MS` | `1800000` | Water owed with no pulse for this long cancels the cycle (ms, 30 min) |
 | `MEASURE_TOLERANCE_MS` | `2000` | A wake this much before the measurement interval still measures (ms) |
 | `SLEEP_FLOOR_MS` | `1000` | Shortest sleep between two wakes (ms) |
-| `SHORT_SLEEP_MS` | `0` | Sleeps up to this length keep Wi-Fi on (ms). 0 switches Wi-Fi off for every sleep: a connection kept across light sleep did not survive on the bench. |
 | `LONG_SLEEP_MS` | `measure_intervall` | Longest sleep when no pulse is due (ms) |
 | `INVERT_SHIFTOUT` | `true` | Active-low polarity for the two shift-register boards |
 | `PUBDATA` | `true` | Enable InfluxDB publishing |

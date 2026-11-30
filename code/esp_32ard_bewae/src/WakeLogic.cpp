@@ -61,9 +61,7 @@ HourResult WakeLogic::applyWake(const WakeInputs& in) {
       markerUnreadable = false;
       // The stored hour is lost, and this first valid reading may be an hour off (a failed RTC read),
       // so the hours either side are blocked too. Otherwise the hour that last ran could run again.
-      rememberHour(now);
-      rememberHour(now.hour == 0 ? Hour{23, (uint8_t)(now.day - 1)} : Hour{(uint8_t)(now.hour - 1), now.day});
-      rememberHour(now.hour == 23 ? Hour{0, (uint8_t)(now.day + 1)} : Hour{(uint8_t)(now.hour + 1), now.day});
+      blockAround(now);
       desiredSched = Marker();
       desiredSched.hasSched = true;
       desiredSched.schedHour = now.hour;
@@ -160,6 +158,26 @@ void WakeLogic::markerStored(const Marker& written, bool ok) {
   }
   rememberHour(heldHour);
   held.clear();
+}
+
+void WakeLogic::blockAround(const Hour& now) {
+  rememberHour(now);
+  // The clock gives only the day of the month, so across a month end the neighbour's day is unknown:
+  // every day it could be is blocked. The ring is empty here (nothing is remembered before the first
+  // valid clock), so the extra entries push nothing out.
+  if (now.hour > 0) {
+    rememberHour(Hour{(uint8_t)(now.hour - 1), now.day});
+  } else if (now.day > 1) {
+    rememberHour(Hour{23, (uint8_t)(now.day - 1)});
+  } else {
+    for (uint8_t day = 28; day <= 31; ++day) rememberHour(Hour{23, day});
+  }
+  if (now.hour < 23) {
+    rememberHour(Hour{(uint8_t)(now.hour + 1), now.day});
+  } else {
+    if (now.day < 31) rememberHour(Hour{0, (uint8_t)(now.day + 1)});
+    if (now.day >= 28) rememberHour(Hour{0, 1});
+  }
 }
 
 void WakeLogic::rememberHour(const Hour& hour) {
@@ -312,7 +330,7 @@ SleepPlan WakeLogic::sleepPlan(const WakeInputs& in, uint32_t now_ms) const {
     const uint32_t elapsed = now_ms - measureAnchor;
     measurementIn = !measuredOnce || elapsed >= limits.measureIntervalMs ? 0 : limits.measureIntervalMs - elapsed;
   }
-  return planSleep(pulseIn, measurementIn, limits.longSleepMs, limits.sleepFloorMs, limits.shortSleepMs);
+  return planSleep(pulseIn, measurementIn, limits.longSleepMs, limits.sleepFloorMs);
 }
 
 std::vector<LogLine> WakeLogic::drainLog() {

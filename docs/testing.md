@@ -60,7 +60,7 @@ Run the first case before the others: the emergency stop depends on it.
 
 | Case | Expected result |
 | --- | --- |
-| Watch the log of every short wake during a cycle | Each wake logs `syncConfig: skip` or `Successfully synched Config!`. A `failed to sync` line during a cycle means Master off would not reach the device. With the default `SHORT_SLEEP_MS` of 0, every short wake reconnects (about 2 s). A connection kept across the sleep failed this check on the bench. |
+| Watch the log of every short wake during a cycle | Each wake logs `syncConfig: skip` or `Successfully synched Config!`. A `failed to sync` line during a cycle means Master off would not reach the device. Every wake reconnects Wi-Fi (about 2 s): a connection kept across the sleep failed this check on the bench. |
 | Two groups on channels `0,1` and `0,2` scheduled for the same hour | Each pulse is at most 50 s. Channel 0 is off for at least 50 s between any two pulses, also between the groups. |
 | Turn master off during a cycle | A pulse that is already running finishes. The cycle stops at the next wake, and no further pulse runs. |
 | Mid-cycle, change the base time of a running group | The running cycle keeps its duty. The new base time applies from the next scheduled run. |
