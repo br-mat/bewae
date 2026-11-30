@@ -49,7 +49,7 @@ Both bench environments use the Board 5v5 mapping and a simulated clock. For the
 
 ### Wake-cycle checks
 
-During a watering cycle the device wakes after each cooldown (about 50 s) and does one pass. `-wifibench` runs 10 s per simulated hour, so one 50 s pulse spans five "hours". Use `esp32doit-devkit-v1-cyclebench` for cycle tests. It has the same setup as `-wifibench`, but 10 minutes per simulated hour and the real limits: 50 s pulses, 50 s cooldowns, 10-minute readings. Use the same spare board, test Node-RED and dedicated device name. Set the groups to 60 to 120 s so that each needs more than one pulse.
+During a watering cycle the device wakes after each cooldown (about 50 s) and does one pass. `-wifibench` runs 10 s per simulated hour, so one 50 s pulse spans five "hours". Use `esp32doit-devkit-v1-cyclebench` for cycle tests. It has the same setup as `-wifibench`, but 10 minutes per simulated hour and the real limits: 50 s pulses, 50 s cooldowns, 10-minute readings. Use the same spare board. The build always reports as device `Tester`, so create that device in Node-RED; a bench board then can't claim or report for a real device. Set the groups to 60 to 120 s so that each needs more than one pulse.
 
 ```sh
 pio run -e esp32doit-devkit-v1-cyclebench -t upload
