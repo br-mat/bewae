@@ -100,6 +100,7 @@ struct Device {
   bool master = true, irrigation = true, datalogging = false, configReadable = true;
   std::vector<ZoneView> zones;
   std::map<std::string, uint16_t> requests;   // manual requests waiting on the server
+  bool postFails = false;                     // the server never confirms a claim
 
   std::vector<PulseRecord> pulses;
   std::vector<Finished> finished;
@@ -148,7 +149,7 @@ struct Device {
     for (const std::string& key : keys) claimable = claimable || requests.count(key);
     logic->wantsOpenForClaim(in, claimable);
     store();
-    if (claimable && logic->claimsAllowed()) {
+    if (claimable && logic->claimsAllowed() && !postFails) {
       for (const std::string& key : keys) {
         auto request = requests.find(key);
         if (request == requests.end()) continue;
@@ -649,11 +650,15 @@ static void testUnreadableMarker() {
   CHECK(e.wake() == HourResult::Blocked);
   CHECK(e.stored() == sched(8, 30, false) && e.pulses.empty());
 
-  // The next hour is evaluated normally.
+  // The hour either side of the block stays blocked too (a skewed first reading); the hour after that
+  // is evaluated normally.
   e.clock.hour = 9;
   e.now += 10 * kMinute;
+  CHECK(e.wake() == HourResult::AlreadyDone);
+  e.clock.hour = 10;
+  e.now += 10 * kMinute;
   e.runCycle();
-  CHECK(e.delivered("a") == 60 && e.stored() == sched(9, 30, false));
+  CHECK(e.delivered("a") == 60 && e.stored() == sched(10, 30, false));
 }
 
 // Switches off at :05 before evaluation, on at :20: the hour runs.
@@ -808,7 +813,7 @@ static void testFailedWrites() {
   m.writesFail = true;
   m.wake();
   CHECK(m.requests.size() == 1 && m.logic->duty().idle() && m.disk.empty());
-  CHECK(!m.logic->markerDirty());       // the open request ends with the pass: nothing left to write
+  CHECK(m.logic->markerDirty());        // the open request stays pending; the write is retried next wake
   m.writesFail = false;
   m.sleep();
   m.runCycle();
@@ -902,8 +907,11 @@ static void testOpenOnlyWhenClaimable() {
   // A claim before the open marker is confirmed is refused and adds nothing.
   CHECK(!d.logic->claimsAllowed());
   CHECK(d.logic->manualClaimed(in, "a", 30) == 30 && d.logic->duty().idle());
+  // The open request outlives the pass, so a server that never confirms costs no extra writes.
   d.logic->finishPass();
-  CHECK(!d.logic->markerDirty());
+  CHECK(d.logic->markerDirty());
+  // It ends once no request is claimable any more.
+  CHECK(!d.logic->wantsOpenForClaim(in, false) && !d.logic->markerDirty());
 }
 
 // A cycle across an hour boundary: duty continues with a warning, the new hour uses the max rule.
@@ -1041,6 +1049,81 @@ static void testMeasurementGrid() {
   CHECK(!logic.measurementDue(in));
 }
 
+// Zones sharing a pump take turns instead of one finishing before the other starts, also with an
+// independent zone in between.
+static void testSharedPumpTakesTurns() {
+  Device d;
+  d.now += kMinute;
+  d.zones = {zone("a", 0b0011, 150), zone("b", 0b0101, 150), zone("c", 0b1000, 100)};
+  d.runCycle();
+  std::string pump;
+  for (const PulseRecord& p : d.pulses) {
+    if (p.pulse.key != "c") pump += p.pulse.key;
+  }
+  CHECK(pump == "ababab");
+  CHECK(d.delivered("a") == 150 && d.delivered("b") == 150 && d.delivered("c") == 100);
+  checkCooldowns(d);
+}
+
+// Hour h ran, then the marker got corrupted, and the first valid clock after the reboot read h-1
+// (a failed RTC read). Blocking only h-1 would let h water again, so the hours either side are blocked too.
+static void testUnreadableMarkerSkewedClock() {
+  Device d;
+  d.now += kMinute;
+  d.clock.hour = 23;
+  d.zones = {zone("a", 0b01, 60)};
+  d.runCycle();
+  CHECK(d.delivered("a") == 60);
+  d.disk = "{\"v\":2,\"sched\":{\"h\":99,\"d\":30},\"open\":false}";   // corrupt
+  d.now += kMinute;
+  d.boot();
+  CHECK(d.bootReport == BootReport::Unreadable);
+  d.clock.hour = 22;                          // skewed first reading
+  d.zones[0].dueThisHour = false;
+  d.now += kMinute;
+  CHECK(d.wake() == HourResult::Blocked);
+  d.clock.hour = 23;                          // the real hour again
+  d.zones[0].dueThisHour = true;
+  d.sleep();
+  CHECK(d.wake() == HourResult::AlreadyDone);
+  CHECK(d.delivered("a") == 60);
+}
+
+// A claim the server never confirms keeps the marker open, instead of writing open and closed on
+// every wake (about 100,000 flash writes a year while the server misbehaves).
+static void testFailedClaimDoesNotWearFlash() {
+  Device d;
+  d.now += kMinute;
+  d.zones = {zone("a", 1, 60, false)};
+  d.requests["a"] = 30;
+  d.postFails = true;
+  d.wake();
+  CHECK(d.writes == 1 && d.stored().open && d.logic->duty().idle());
+  for (int i = 0; i < 5; ++i) {
+    d.sleep();
+    d.wake();
+  }
+  CHECK(d.writes == 1 && d.requests.size() == 1);
+
+  d.postFails = false;                        // the server confirms again
+  d.sleep();
+  d.runCycle();
+  CHECK(d.requests.empty() && d.delivered("a") == 30 && !d.stored().open);
+
+  // A request that disappears from the server (cancelled) closes the marker at the next wake.
+  Device c;
+  c.now += kMinute;
+  c.zones = {zone("a", 1, 60, false)};
+  c.requests["a"] = 30;
+  c.postFails = true;
+  c.wake();
+  CHECK(c.stored().open);
+  c.requests.clear();
+  c.sleep();
+  c.wake();
+  CHECK(!c.stored().open && c.writes == 2);
+}
+
 int main() {
   testLedgerRules();
   testLedgerReconcile();
@@ -1068,6 +1151,9 @@ int main() {
   testHeldRunUsesCurrentZones();
   testClockStepsBack();
   testMeasurementGrid();
+  testSharedPumpTakesTurns();
+  testUnreadableMarkerSkewedClock();
+  testFailedClaimDoesNotWearFlash();
 
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;

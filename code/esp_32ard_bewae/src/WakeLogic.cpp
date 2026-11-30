@@ -38,8 +38,7 @@ BootReport WakeLogic::onBoot(BootRead read, const Marker& stored) {
 
 HourResult WakeLogic::applyWake(const WakeInputs& in) {
   wake_ms = in.now_ms;
-  passNext = 0;
-  claimOpen = false;
+  pulsedThisPass.clear();
   HourResult result = HourResult::NotEvaluated;
 
   // a) Emergency stop. Reports and closing the marker still follow in finishPass().
@@ -60,12 +59,17 @@ HourResult WakeLogic::applyWake(const WakeInputs& in) {
     // Blocking adds nothing, so it applies whatever the switches and config say.
     if (markerUnreadable) {
       markerUnreadable = false;
+      // The stored hour is lost, and this first valid reading may be an hour off (a failed RTC read),
+      // so the hours either side are blocked too. Otherwise the hour that last ran could run again.
       rememberHour(now);
+      rememberHour(now.hour == 0 ? Hour{23, (uint8_t)(now.day - 1)} : Hour{(uint8_t)(now.hour - 1), now.day});
+      rememberHour(now.hour == 23 ? Hour{0, (uint8_t)(now.day + 1)} : Hour{(uint8_t)(now.hour + 1), now.day});
       desiredSched = Marker();
       desiredSched.hasSched = true;
       desiredSched.schedHour = now.hour;
       desiredSched.schedDay = now.day;
-      log(3, "marker unreadable: " + hourLabel(now.hour, now.day) + " blocked, no scheduled watering");
+      log(3, "marker unreadable: " + hourLabel(now.hour, now.day) +
+                 " and the hours either side blocked, no scheduled watering");
       result = HourResult::Blocked;
     }
   }
@@ -199,6 +203,7 @@ uint16_t WakeLogic::manualClaimed(const WakeInputs& in, const std::string& key, 
     return seconds;
   }
   const uint16_t dropped = ledger.addManual(*zone, seconds, wake_ms);
+  claimOpen = false;   // the duty keeps the marker open from here
   log(1, zoneLabel(zone->name) + ": manual " + std::to_string(seconds) + "s claimed");
   if (dropped) {
     log(2, zoneLabel(zone->name) + ": " + std::to_string(dropped) + "s dropped by the " +
@@ -229,13 +234,23 @@ bool WakeLogic::pulsePossible(const WakeInputs& in) const {
 
 std::optional<Pulse> WakeLogic::nextPulse(const WakeInputs& in, uint32_t now_ms) {
   if (!pulsePossible(in)) return std::nullopt;
-  for (size_t i = passNext; i < in.zones.size(); ++i) {
-    const ZoneDuty* duty = ledger.find(in.zones[i].key);
+  // Of the zones that are ready now, the one that waited longest goes first (never pulsed before
+  // pulsed, then config order). Zones sharing an output such as a pump therefore take turns instead
+  // of one finishing before the other starts. Each zone pulses at most once per pass.
+  const ZoneDuty* best = nullptr;
+  for (const ZoneView& zone : in.zones) {
+    const ZoneDuty* duty = ledger.find(zone.key);
     if (!duty || cooldownLeft(duty->outputMask, now_ms) > 0) continue;
-    passNext = i + 1;
-    return Pulse{duty->key, duty->name, duty->outputMask, ledger.nextPulseSeconds(duty->key)};
+    if (std::find(pulsedThisPass.begin(), pulsedThisPass.end(), duty->key) != pulsedThisPass.end()) continue;
+    if (!best) {
+      best = duty;
+    } else if (best->pulsed && (!duty->pulsed || now_ms - duty->lastPulse_ms > now_ms - best->lastPulse_ms)) {
+      best = duty;
+    }
   }
-  return std::nullopt;
+  if (!best) return std::nullopt;
+  pulsedThisPass.push_back(best->key);
+  return Pulse{best->key, best->name, best->outputMask, ledger.nextPulseSeconds(best->key)};
 }
 
 void WakeLogic::pulseDone(const Pulse& pulse, uint32_t end_ms) {
@@ -250,7 +265,8 @@ void WakeLogic::pulseRefused(const Pulse& pulse, uint32_t now_ms) {
 }
 
 std::vector<Finished> WakeLogic::finishPass() {
-  claimOpen = false;
+  // claimOpen is not reset here: a request the server keeps listing but never confirms would otherwise
+  // write open and closed on every wake. It ends with a claim, or when no request is claimable any more.
   std::vector<Finished> done = ledger.drainFinished();
   for (const Finished& zone : done) {
     if (zone.reason == CancelReason::None) {

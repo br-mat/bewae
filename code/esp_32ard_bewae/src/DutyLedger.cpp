@@ -76,6 +76,8 @@ void DutyLedger::recordPulse(const std::string& key, uint16_t seconds, uint32_t 
     duty.manual_s -= fromManual;
     duty.scheduled_s -= seconds - fromManual;
     duty.delivered_s += seconds;
+    duty.pulsed = true;
+    duty.lastPulse_ms = now_ms;
     lastProgress_ms = now_ms;
     finishIfDone(key);
     return;

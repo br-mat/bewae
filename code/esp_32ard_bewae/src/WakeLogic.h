@@ -139,7 +139,7 @@ class WakeLogic {
   bool claimOpen = false;
   bool measuredOnce = false;
   uint32_t measureAnchor = 0;
-  size_t passNext = 0;
+  std::vector<std::string> pulsedThisPass;   // each zone pulses at most once per pass
   uint32_t wake_ms = 0;
   std::vector<LogLine> logLines;
 };

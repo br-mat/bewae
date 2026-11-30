@@ -39,7 +39,7 @@ Zones marked `ignore_rain`, for example under a roof, skip the rain deduction. I
 
 **Soil-moisture check.** A zone can be linked to a soil-moisture sensor. At 06:05 a second job reads that sensor's last three readings from the past 24 hours. It drops readings outside 0–100 % and sudden jumps. If at least two of the remaining readings are above the wet threshold (75 % by default), it sets the zone's `wm` to 0 for the day.
 
-**Pulses and pauses.** An output stays on for at most 50 s at a time. Every output of the zone must then be off for at least 50 s before the next pulse, which keeps the solenoids and drivers from overheating. A 120 s run is therefore delivered as 50 + 50 + 20 s and takes at least 220 s. Only one pulse runs at a time, and a zone can be owed at most 300 s. Manual requests add to the scheduled run, up to that cap.
+**Pulses and pauses.** An output stays on for at most 50 s at a time. Every output of the zone must then be off for at least 50 s before the next pulse, which keeps the solenoids and drivers from overheating. A 120 s run is therefore delivered as 50 + 50 + 20 s and takes at least 220 s. Only one pulse runs at a time, and zones that share an output, such as a pump, take turns. A zone can be owed at most 300 s. Manual requests add to the scheduled run, up to that cap.
 
 **Restarts.** A restart during a watering cycle cancels the rest of that cycle. The device logs the reset reason and does not resume, so a pulse that browned out the supply is not retried. A scheduled hour is never watered twice, also across reboots. If water is owed but no pulse has run for 30 minutes, the device cancels the cycle.
 

@@ -23,7 +23,7 @@ Node-RED’s full config is keyed by device ID. Each entry contains `deviceConfi
 
 `running.Json` holds only a small marker, for example `{"v":2,"sched":{"h":13,"d":30},"open":true}`. `sched` is the last scheduled hour that was evaluated (hour `h` on day `d` of the month), and `open` says whether a watering cycle is running. The file is written at most twice per cycle. The remaining duty is not saved.
 
-After a restart during a cycle, the device cancels the rest of that cycle and logs the reset reason (brownout, power-on and so on). Nothing resumes. A scheduled hour is never watered twice, also across reboots. A `running.Json` in the old format counts as unreadable, which skips scheduled watering for one hour, once. If the marker cannot be written, the scheduled run is held back and retried at the next wake while its hour lasts. It never waters without the marker.
+After a restart during a cycle, the device cancels the rest of that cycle and logs the reset reason (brownout, power-on and so on). Nothing resumes. A scheduled hour is never watered twice, also across reboots. A `running.Json` in the old format, or a damaged one, counts as unreadable. That skips scheduled watering once, for the first hour with a valid clock and the hour either side of it, because the first reading may be an hour off. If the marker cannot be written, the scheduled run is held back and retried at the next wake while its hour lasts. It never waters without the marker.
 
 ---
 

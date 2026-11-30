@@ -34,6 +34,8 @@ struct ZoneDuty {
   uint16_t manual_s = 0;      // added, consumed first
   uint16_t delivered_s = 0;
   uint32_t outputMask = 0;    // outputs when the duty was created
+  bool pulsed = false;        // with lastPulse_ms: lets zones sharing an output take turns
+  uint32_t lastPulse_ms = 0;
 
   uint16_t total() const { return scheduled_s + manual_s; }
 };
