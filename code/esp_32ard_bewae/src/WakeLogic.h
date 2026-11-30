@@ -63,7 +63,7 @@ enum class BootReport : uint8_t { Normal, Interrupted, Unreadable };
 
 enum class HourResult : uint8_t {
   NotEvaluated,      // switches off, clock invalid or config unreadable: the hour stays open
-  AlreadyDone,       // sched or the RAM flag equals this hour
+  AlreadyDone,       // sched, or the RAM history of evaluated hours, has this hour
   NoDueZone,         // RAM flag only
   WaitingForMarker,  // due zones held back until markerStored() confirms {sched: this hour}
   Blocked,           // first valid-clock wake after an unreadable marker: this hour never waters
@@ -113,6 +113,8 @@ class WakeLogic {
   };
 
   static bool switchesOn(const WakeInputs& in) { return in.master && in.irrigation; }
+  void rememberHour(const Hour& hour);
+  bool hourEvaluated(const Hour& hour) const;
   bool pulsePossible(const WakeInputs& in) const;
   uint32_t cooldownLeft(uint32_t mask, uint32_t now_ms) const;
   void stamp(uint32_t mask, uint32_t when_ms);
@@ -126,7 +128,11 @@ class WakeLogic {
   Marker confirmed;           // last marker known to be on SPIFFS
   Marker desiredSched;        // sched part of the desired marker; open is derived
   bool markerUnreadable = false;
-  std::optional<Hour> evaluated;       // RAM flag: hour evaluated without due zones, or blocked
+  // Every hour evaluated since boot (due zones, none, or blocked). The marker only holds the last one,
+  // so this keeps a clock that steps back from evaluating an hour again (I6).
+  static constexpr size_t kRecentHours = 24;
+  std::array<Hour, kRecentHours> recentHours{};
+  size_t recentCount = 0, recentNext = 0;
   std::optional<Hour> lastClockHour;
   std::vector<HeldRun> held;
   Hour heldHour{0, 0};

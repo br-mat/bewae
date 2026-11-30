@@ -6,7 +6,8 @@ uint32_t epochOrZero(int64_t now) {
 }
 
 uint64_t timestampNs(const Report& report) {
-  return (uint64_t)report.epoch * 1000000000ULL;
+  if (report.epoch == 0) return 0;
+  return (uint64_t)report.epoch * 1000000000ULL + report.seq;
 }
 
 ReportQueue::ReportQueue(size_t capacity) : capacity(capacity > 0 ? capacity : 1) {}

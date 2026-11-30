@@ -56,8 +56,11 @@ pio run -e esp32doit-devkit-v1-cyclebench -t upload
 pio run -e esp32doit-devkit-v1-cyclebench -t uploadfs
 ```
 
+Run the first case before the others: the emergency stop depends on it.
+
 | Case | Expected result |
 | --- | --- |
+| Watch the log of every short wake during a cycle | Each wake logs `syncConfig: skip` or `Successfully synched Config!`. A `failed to sync` line during a cycle means the Wi-Fi connection kept across the short sleep is stale, so Master off would not reach the device. In that case set `SHORT_SLEEP_MS` to 0 in `config.h`, so every short wake reconnects. |
 | Two groups on channels `0,1` and `0,2` scheduled for the same hour | Each pulse is at most 50 s. Channel 0 is off for at least 50 s between any two pulses, also between the groups. |
 | Turn master off during a cycle | A pulse that is already running finishes. The cycle stops at the next wake, and no further pulse runs. |
 | Mid-cycle, change the base time of a running group | The running cycle keeps its duty. The new base time applies from the next scheduled run. |

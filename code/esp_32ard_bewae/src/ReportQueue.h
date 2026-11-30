@@ -19,6 +19,7 @@ struct Report {
   std::string name;   // zone name = InfluxDB measurement, field "watering"
   uint16_t seconds;
   uint32_t epoch;     // 0 = unknown, the server stamps the point on arrival
+  uint16_t seq = 0;   // position within one wake, added in ns so two reports never share a timestamp
 };
 
 // Epoch for a report, or 0 if the system clock is not plausibly set.

@@ -224,9 +224,13 @@ void WakeCycle::claimRequests(const WakeInputs& in, const std::vector<std::strin
 }
 
 void WakeCycle::runPass(const WakeInputs& in) {
-  board.enablePeripherals();   // sensing turned the rails off
-
+  bool railsOn = false;
   while (std::optional<Pulse> pulse = logic.nextPulse(in, millis())) {
+    // Only when a pulse follows, as before the refactor: sensing may have turned the rails off.
+    if (!railsOn) {
+      board.enablePeripherals();
+      railsOn = true;
+    }
     IrrigationController* zone = controller(pulse->key);
     // A missing controller or changed outputs cannot happen after reconcile(); refusing keeps it harmless if it does.
     if (zone && zone->outputMask() == pulse->outputMask && zone->pulse(pulse->seconds)) {
@@ -248,8 +252,9 @@ IrrigationController* WakeCycle::controller(const std::string& key) {
 void WakeCycle::queueReports(const std::vector<Finished>& done) {
   if (!kQueueReports) return;
   const uint32_t epoch = epochOrZero((int64_t)time(nullptr));
+  uint16_t seq = 0;
   for (const Finished& zone : done) {
-    if (!reports.push({zone.name, zone.delivered_s, epoch})) {
+    if (!reports.push({zone.name, zone.delivered_s, epoch, seq++})) {
       LogFire.log("water: report queue full, oldest report dropped", 2);
     }
   }

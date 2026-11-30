@@ -390,6 +390,9 @@ static void testReportQueue() {
 
   CHECK(timestampNs(Report{"a", 1, 1764500000}) == 1764500000000000000ULL);
   CHECK(timestampNs(Report{"a", 1, 0}) == 0);
+  // Reports of one wake get distinct timestamps, so InfluxDB can't merge two of them into one point.
+  CHECK(timestampNs(Report{"a", 1, 1764500000, 2}) == 1764500000000000002ULL);
+  CHECK(timestampNs(Report{"a", 1, 0, 2}) == 0);
   CHECK(epochOrZero(0) == 0);
   CHECK(epochOrZero(-5) == 0);
   CHECK(epochOrZero(kMinPlausibleEpoch - 1) == 0);
@@ -956,6 +959,59 @@ static void testHeldRunUsesCurrentZones() {
   checkCooldowns(d);
 }
 
+// A clock that steps back an hour (an RTC read fails near the boundary and the system clock is behind)
+// must not water an hour twice (I6). The marker only holds the last hour, so a RAM history covers it.
+static void testClockStepsBack() {
+  Device d;
+  d.now += kMinute;
+  d.zones = {zone("a", 0b01, 60), zone("b", 0b10, 60, false)};
+  d.runCycle();                               // 08:00, zone a
+  d.clock.hour = 9;
+  d.zones[0].dueThisHour = false;
+  d.zones[1].dueThisHour = true;
+  d.now += 10 * kMinute;
+  d.runCycle();                               // 09:00, zone b
+  CHECK(d.delivered("a") == 60 && d.delivered("b") == 60);
+
+  d.clock.hour = 8;                           // the clock steps back
+  d.zones[0].dueThisHour = true;
+  d.zones[1].dueThisHour = false;
+  d.now += 10 * kMinute;
+  CHECK(d.wake() == HourResult::AlreadyDone);
+  d.clock.hour = 9;                           // and forward again
+  d.zones[0].dueThisHour = false;
+  d.zones[1].dueThisHour = true;
+  d.sleep();
+  CHECK(d.wake() == HourResult::AlreadyDone);
+  CHECK(d.delivered("a") == 60 && d.delivered("b") == 60);
+}
+
+// A reading that falls due during a pulse is taken late, but the grid stays where it was (G1).
+static void testMeasurementGrid() {
+  WakeLogic logic(kLimits, 0);
+  WakeInputs in{};
+  in.master = in.irrigation = in.datalogging = in.configReadable = true;
+  const uint32_t start = 1000, interval = kLimits.measureIntervalMs;
+
+  in.now_ms = start;
+  CHECK(logic.measurementDue(in));
+  logic.measured(start);
+
+  in.now_ms = start + interval + 40000;       // 40 s late, behind a pulse
+  CHECK(logic.measurementDue(in));
+  logic.measured(in.now_ms);
+  CHECK(logic.sleepPlan(in, in.now_ms).sleep_ms == interval - 40000);   // back on the grid
+  in.now_ms = start + 2 * interval - 3000;
+  CHECK(!logic.measurementDue(in));
+  in.now_ms = start + 2 * interval - 2000;    // within the tolerance
+  CHECK(logic.measurementDue(in));
+
+  // After a long gap (datalogging was off) the grid restarts at the wake.
+  in.now_ms = start + 9 * interval + 12345;
+  logic.measured(in.now_ms);
+  CHECK(logic.sleepPlan(in, in.now_ms).sleep_ms == interval);
+}
+
 int main() {
   testLedgerRules();
   testLedgerReconcile();
@@ -981,6 +1037,8 @@ int main() {
   testHourBoundary();
   testConfigChangeDuringCycle();
   testHeldRunUsesCurrentZones();
+  testClockStepsBack();
+  testMeasurementGrid();
 
   std::printf("%d checks, %d failed\n", checks, failures);
   return failures ? 1 : 0;

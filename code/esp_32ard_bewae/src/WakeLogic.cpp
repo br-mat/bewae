@@ -58,7 +58,7 @@ HourResult WakeLogic::applyWake(const WakeInputs& in) {
     // Blocking adds nothing, so it applies whatever the switches and config say.
     if (markerUnreadable) {
       markerUnreadable = false;
-      evaluated = now;
+      rememberHour(now);
       desiredSched = Marker();
       desiredSched.hasSched = true;
       desiredSched.schedHour = now.hour;
@@ -87,7 +87,7 @@ HourResult WakeLogic::applyWake(const WakeInputs& in) {
 
   // e)
   if (result == HourResult::Blocked || !switchesOn(in) || !in.clock.valid) return result;
-  if (confirmed.schedIs(now.hour, now.day) || evaluated == now) return HourResult::AlreadyDone;
+  if (confirmed.schedIs(now.hour, now.day) || hourEvaluated(now)) return HourResult::AlreadyDone;
 
   // A retry after a failed marker write rebuilds the runs from the current zones, so a config change
   // in between (outputs, ps, pw) is never committed with stale data (D4).
@@ -98,7 +98,7 @@ HourResult WakeLogic::applyWake(const WakeInputs& in) {
   }
   if (held.empty()) {
     if (retry) desiredSched = confirmed;
-    evaluated = now;
+    rememberHour(now);
     return HourResult::NoDueZone;
   }
   heldHour = now;
@@ -152,7 +152,22 @@ void WakeLogic::markerStored(const Marker& written, bool ok) {
                  std::to_string(limits.maxTotalSeconds) + "s cap");
     }
   }
+  rememberHour(heldHour);
   held.clear();
+}
+
+void WakeLogic::rememberHour(const Hour& hour) {
+  if (hourEvaluated(hour)) return;
+  recentHours[recentNext] = hour;
+  recentNext = (recentNext + 1) % kRecentHours;
+  recentCount = std::min(recentCount + 1, kRecentHours);
+}
+
+bool WakeLogic::hourEvaluated(const Hour& hour) const {
+  for (size_t i = 0; i < recentCount; ++i) {
+    if (recentHours[i] == hour) return true;
+  }
+  return false;
 }
 
 std::vector<std::string> WakeLogic::claimableZones(const WakeInputs& in) const {
@@ -253,8 +268,17 @@ bool WakeLogic::measurementDue(const WakeInputs& in) const {
 }
 
 void WakeLogic::measured(uint32_t start_ms) {
+  // A reading taken late (it fell due during a pulse) advances the anchor by one interval, so the grid
+  // stays put. Only the first reading, or one after a long gap, starts a new grid at the wake.
+  const uint32_t elapsed = start_ms - measureAnchor;
+  const uint32_t earliest = limits.measureIntervalMs > limits.measureToleranceMs
+                                ? limits.measureIntervalMs - limits.measureToleranceMs : 0;
+  if (measuredOnce && elapsed >= earliest && elapsed < 2 * limits.measureIntervalMs) {
+    measureAnchor += limits.measureIntervalMs;
+  } else {
+    measureAnchor = start_ms;
+  }
   measuredOnce = true;
-  measureAnchor = start_ms;
 }
 
 SleepPlan WakeLogic::sleepPlan(const WakeInputs& in, uint32_t now_ms) const {
