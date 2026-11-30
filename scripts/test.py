@@ -29,15 +29,12 @@ def run_suite(name, commands, directory):
     return True
 
 
-def board_profiles(directory):
-    includes = [FIRMWARE / "src", FIRMWARE / "test" / "host" / "fakes"]
-    sources = [FIRMWARE / "src" / "BoardProfiles.cpp",
-               FIRMWARE / "test" / "host" / "board_profiles.cpp"]
-    executable = directory / ("board-profiles.exe" if os.name == "nt" else "board-profiles")
+def host_cpp_suite(name, program, sources, includes, directory):
+    executable = directory / (f"{program}.exe" if os.name == "nt" else program)
     msvc = shutil.which("cl") if os.name == "nt" else None
     compiler = msvc or shutil.which("c++") or shutil.which("g++") or shutil.which("clang++")
     if not compiler:
-        print("FAIL  Board profiles: a C++17 compiler is required. "
+        print(f"FAIL  {name}: a C++17 compiler is required. "
               "On Windows, use a Visual Studio Developer Command Prompt.")
         return False
     if msvc:
@@ -46,7 +43,29 @@ def board_profiles(directory):
     else:
         build = [compiler, "-std=c++17", *(f"-I{folder}" for folder in includes),
                  *sources, "-o", executable]
-    return run_suite("Board profiles", [build, [executable]], directory)
+    return run_suite(name, [build, [executable]], directory)
+
+
+def board_profiles(directory):
+    includes = [FIRMWARE / "src", FIRMWARE / "test" / "host" / "fakes"]
+    sources = [FIRMWARE / "src" / "BoardProfiles.cpp",
+               FIRMWARE / "test" / "host" / "board_profiles.cpp"]
+    return host_cpp_suite("Board profiles", "board-profiles", sources, includes, directory)
+
+
+def wake_cycle_logic(directory):
+    name = "Wake cycle logic"
+    # ArduinoJson is header-only; PlatformIO fetches it on the first firmware build.
+    arduino_json = sorted((FIRMWARE / ".pio" / "libdeps").glob("*/ArduinoJson/src"))
+    if not arduino_json:
+        print(f"FAIL  {name}: ArduinoJson not found under {FIRMWARE / '.pio' / 'libdeps'}. "
+              "Build the firmware once to fetch ArduinoJson.")
+        return False
+    src = FIRMWARE / "src"
+    sources = [src / "WakeLogic.cpp", src / "DutyLedger.cpp", src / "WakePlanning.cpp",
+               src / "ReportQueue.cpp", src / "Marker.cpp",
+               FIRMWARE / "test" / "host" / "wake_cycle_logic.cpp"]
+    return host_cpp_suite(name, "wake-cycle-logic", sources, [src, arduino_json[0]], directory)
 
 
 def main():
@@ -59,6 +78,7 @@ def main():
                       [[sys.executable, "-B", "-m", "unittest", "discover", "-s",
                         ROOT / "code" / "pi_scripts", "-p", "test_multiplier.py", "-q"]], directory),
             board_profiles(directory),
+            wake_cycle_logic(directory),
         ]
     return 0 if all(results) else 1
 
