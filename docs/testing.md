@@ -9,7 +9,9 @@ python -m pip install requests influxdb-client
 python scripts/test.py
 ```
 
-The runner prints one result per suite and shows details on failure. It checks the Node-RED config API and browser-side save logic, the Pi weather multipliers, and the firmware's board mappings with simulated GPIO. It uses temporary files and needs no devices, credentials, or live services.
+The firmware suites compile with the C++17 compiler: on Windows, run the tests from a Visual Studio Developer prompt or after `vcvars64.bat`. The "Wake cycle logic" suite also needs ArduinoJson. PlatformIO fetches it on the first firmware build, so build once before you run the tests.
+
+The runner prints one result per suite and shows details on failure. It checks the Node-RED config API and browser-side save logic, the Pi weather multipliers, the firmware's board mappings with simulated GPIO, and the wake-cycle decisions (cooldowns, manual requests, restarts, sleep planning) on a simulated device. It uses temporary files and needs no devices, credentials, or live services.
 
 ## Dashboard demo
 
@@ -44,3 +46,36 @@ For Wi-Fi and manual watering, use `esp32doit-devkit-v1-wifibench` on the spare 
 | Turn master off | The next sync applies the switch and prevents new pulses. |
 
 Both bench environments use the Board 5v5 mapping and a simulated clock. For the [custom GPIO profile](custom-board-profile.md), upload `esp32doit-devkit-v1-gpio` and use the same Wi-Fi checklist. That target uses normal time, so queue a manual run for a quick check and use a real scheduled hour for the schedule check. Verify driver input signals, RTC, and sensors separately on the hardware that has those parts.
+
+### Wake-cycle checks
+
+During a watering cycle the device wakes after each cooldown (about 50 s) and does one pass. `-wifibench` runs 10 s per simulated hour, so one 50 s pulse spans five "hours". Use `esp32doit-devkit-v1-cyclebench` for cycle tests. It has the same setup as `-wifibench`, but 10 minutes per simulated hour and the real limits: 50 s pulses, 50 s cooldowns, 10-minute readings. Use the same spare board, test Node-RED and dedicated device name. Set the groups to 60 to 120 s so that each needs more than one pulse.
+
+```sh
+pio run -e esp32doit-devkit-v1-cyclebench -t upload
+pio run -e esp32doit-devkit-v1-cyclebench -t uploadfs
+```
+
+| Case | Expected result |
+| --- | --- |
+| Two groups on channels `0,1` and `0,2` scheduled for the same hour | Each pulse is at most 50 s. Channel 0 is off for at least 50 s between any two pulses, also between the groups. |
+| Turn master off during a cycle | A pulse that is already running finishes. The cycle stops at the next wake, and no further pulse runs. |
+| Mid-cycle, change the base time of a running group | The running cycle keeps its duty. The new base time applies from the next scheduled run. |
+| Mid-cycle, delete a running group, or make it inactive or change its channels | The group is cancelled at the next wake. Its partial watering time is reported. Other groups continue. |
+| Queue a manual run while a group is watering | The request is claimed at the next wake. Its seconds add to the remaining duty and are delivered first. |
+| Queue a second manual run for the same group | It waits on the server until the first is used up. |
+| Queue enough manual seconds to pass 300 s in total | The total stays at 300 s, and the log shows the dropped seconds. |
+| Watch the readings in InfluxDB during and after a cycle | Readings stay on the 10-minute grid. There is no gap and no burst after watering. |
+| Finish or cancel a group | One watering report per group appears in InfluxDB with the time the group finished and the partial seconds if cancelled. |
+
+The long sleep is at most 10 minutes when nothing is owed. The device does not sleep past the next measurement.
+
+### Restart checks
+
+The simulated clock restarts at hour 0 after a reboot, so restart cases need real NTP time. Use `esp32doit-devkit-v1-gpio`. It is a production build with real 50 s cooldowns, and it publishes to the real InfluxDB bucket. Use a separate device name and test zone names. `GpioIrrigationBoard` has outputs 0 to 3 only, so test zones need `pp` in that range. Schedule the zones for the next real hour or use a manual run.
+
+| Case | Expected result |
+| --- | --- |
+| Press EN or cut power during a pulse | The rest of the cycle is cancelled and nothing resumes. The log shows the reset reason. |
+| Reboot later in the same scheduled hour, after a cycle | The hour is not watered again. |
+| Reboot after a cycle was cancelled by a restart | The cancelled hour is not restarted. The next scheduled hour runs normally. |

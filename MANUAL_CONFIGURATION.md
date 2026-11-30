@@ -13,13 +13,17 @@ The ESP32 stores its configuration in the internal flash filesystem (SPIFFS). Fi
 | `deviceConfig.Json` | System switches and device name |
 | `plantConfig.Json` | Irrigation groups and schedules |
 | `sensorConfig.Json` | Sensor definitions |
-| `running.Json` | Runtime state (managed automatically) |
+| `running.Json` | Watering marker (managed automatically, see below) |
+
+The flash uses the `min_spiffs.csv` partition table: two 1.875 MB app slots and a 128 KB SPIFFS. SPIFFS sits at a different offset than with the old default table. After the first flash with this layout, the board has no cached configuration until you run `uploadfs` or the first config sync from Node-RED completes.
 
 The ESP32 polls the Raspberry Pi on each wake, including while the master switch is off. It refreshes its local configuration before evaluating the switches or accepting a manual watering request.
 
 Node-RED’s full config is keyed by device ID. Each entry contains `deviceConfig`, `plantConfig`, and `sensorConfig`. Node-RED manages `_ts` and `overrideConfig`.
 
-Before each pulse, the ESP32 commits the group's remaining duty to `running.Json`. A failed write skips the pulse. After a reset, the device resumes from the saved remainder, so a pulse interrupted by power loss may deliver less water than requested.
+`running.Json` holds only a small marker, for example `{"v":2,"sched":{"h":13,"d":30},"open":true}`. `sched` is the last scheduled hour that was evaluated (hour `h` on day `d` of the month), and `open` says whether a watering cycle is running. The file is written at most twice per cycle. The remaining duty is not saved.
+
+After a restart during a cycle, the device cancels the rest of that cycle and logs the reset reason (brownout, power-on and so on). Nothing resumes. A scheduled hour is never watered twice, also across reboots. A `running.Json` in the old format counts as unreadable, which skips scheduled watering for one hour, once. If the marker cannot be written, the scheduled run is held back and retried at the next wake while its hour lasts. It never waters without the marker.
 
 ---
 
@@ -49,7 +53,7 @@ Controls the display name and system switches. The server key must match the fir
 
 ## plantConfig.Json
 
-Defines irrigation groups. Keep each numeric group key stable so pending manual watering requests and saved runtime duty stay associated with the same group.
+Defines irrigation groups. Keep each numeric group key stable so pending manual watering requests stay associated with the same group.
 
 ```json
 {
@@ -83,6 +87,12 @@ Defines irrigation groups. Keep each numeric group key stable so pending manual 
 | `wm` | float | Pi-computed adjustment for forecast demand, rain exposure, and `pls`. The ESP32 applies `pw × wm` to scheduled runs, with an effective multiplier range of 0.0–2.0. |
 
 For a linked soil sensor, set `wet_threshold` in the [Pi script configuration](code/pi_scripts/Readme.md#configuration---configjson). The default is 75%. Two recent valid readings above the threshold set `wm` to 0.
+
+### Manual requests and duty
+
+A group has one manual request at a time. A second request waits on the server until the first has been used up. Scheduled duty never stacks: a new scheduled run replaces the remaining scheduled duty if it is larger. Manual seconds add on top of the scheduled duty. The total per group is capped at 300 s, and the seconds above the cap are dropped and logged. A pulse takes the manual part first.
+
+Config changes apply during a cycle. A group that is deleted, set inactive, given different outputs or made invalid loses its remaining duty. A changed `pw` applies from the next scheduled run.
 
 ### Timetable examples
 
@@ -157,6 +167,11 @@ Key constants in `src/config.h` that affect system behaviour:
 | `measure_intervall` | `600000` | Sensor measurement interval (ms, default 10 min) |
 | `SOLENOID_COOLDOWN` | `30000` | Minimum time between valve activations (ms) |
 | `DRIVER_COOLDOWN` | `50000` | Minimum time between driver activations (ms) |
+| `STALL_TIMEOUT_MS` | `1800000` | Water owed with no pulse for this long cancels the cycle (ms, 30 min) |
+| `MEASURE_TOLERANCE_MS` | `2000` | A wake this much before the measurement interval still measures (ms) |
+| `SLEEP_FLOOR_MS` | `1000` | Shortest sleep between two wakes (ms) |
+| `SHORT_SLEEP_MS` | `60000` | Sleeps up to this length keep Wi-Fi on (ms) |
+| `LONG_SLEEP_MS` | `measure_intervall` | Longest sleep when no pulse is due (ms) |
 | `INVERT_SHIFTOUT` | `true` | Active-low polarity for the two shift-register boards |
 | `PUBDATA` | `true` | Enable InfluxDB publishing |
 | `DEBUG` | `1` | Enable serial debug output |

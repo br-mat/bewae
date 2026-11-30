@@ -39,9 +39,13 @@ Zones marked `ignore_rain`, for example under a roof, skip the rain deduction. I
 
 **Soil-moisture check.** A zone can be linked to a soil-moisture sensor. At 06:05 a second job reads that sensor's last three readings from the past 24 hours. It drops readings outside 0–100 % and sudden jumps. If at least two of the remaining readings are above the wet threshold (75 % by default), it sets the zone's `wm` to 0 for the day.
 
-**Pulses and pauses.** An output stays on for at most 50 s at a time. Every output of the zone must then be off for at least 50 s before the next pulse, which keeps the solenoids and drivers from overheating. A 120 s run is therefore delivered as 50 + 50 + 20 s and takes at least 220 s. Only one pulse runs at a time, and a zone can be owed at most 300 s. The remaining time is saved before each pulse, so watering resumes after a reset.
+**Pulses and pauses.** An output stays on for at most 50 s at a time. Every output of the zone must then be off for at least 50 s before the next pulse, which keeps the solenoids and drivers from overheating. A 120 s run is therefore delivered as 50 + 50 + 20 s and takes at least 220 s. Only one pulse runs at a time, and a zone can be owed at most 300 s. Manual requests add to the scheduled run, up to that cap.
 
-**Changes apply at the next wake.** Between wakes the ESP32 is in light sleep with Wi-Fi off, so the Pi cannot reach it. The device fetches its configuration when it wakes. Edits on the web page, manual watering requests and new `wm` values therefore take effect at the next wake. Scheduled runs start the same way: a zone scheduled for 08:00 runs at the first wake after 08:00, normally within 10 minutes.
+**Restarts.** A restart during a watering cycle cancels the rest of that cycle. The device logs the reset reason and does not resume, so a pulse that browned out the supply is not retried. A scheduled hour is never watered twice, also across reboots. If water is owed but no pulse has run for 30 minutes, the device cancels the cycle.
+
+**Changes apply at the next wake.** Between wakes the ESP32 is in light sleep, so the Pi cannot reach it. The device fetches its configuration when it wakes. Edits on the web page, manual watering requests and new `wm` values therefore take effect at the next wake. Scheduled runs start the same way: a zone scheduled for 08:00 runs at the first wake after 08:00, normally within 10 minutes.
+
+**During watering.** The device wakes after each cooldown (about 50 s) and does one pass: it syncs the configuration, checks the switches, measures if due and runs at most one pulse per zone. Master or Irrigation off therefore stops a running cycle within one pass. A zone that is deleted, made inactive or given different outputs is cancelled. A changed base time applies from the next run. Readings stay on the 10-minute grid during and after watering. Each zone's watering time is sent to InfluxDB when the zone finishes or is cancelled, and queued while Wi-Fi is down.
 
 **Without the Pi.** The ESP32 keeps running on the configuration cached in its flash memory (SPIFFS). Schedules continue as long as it has a valid time, either from the DS3231 RTC or from the last NTP sync while it stays powered. Each zone keeps its last `wm`, so a zone that the soil check set to 0 stays off until the Pi is back. Manual watering and data logging need the Pi.
 
@@ -64,7 +68,7 @@ Zones marked `ignore_rain`, for example under a roof, skip the rain deduction. I
 | ESP32 DevKit wired directly to drivers (one pump, three valves) | `esp32doit-devkit-v1-gpio`, see [custom board profile](docs/custom-board-profile.md) |
 | Board 1v3838 (legacy) | `esp32doit-devkit-v1-board1` |
 
-The `-wifibench` and `-offline` environments are bench builds with a simulated clock ([testing](docs/testing.md#esp32-bench)). PCB designs and Gerber files are in [fzz-layout/](fzz-layout/README.md).
+The `-wifibench`, `-cyclebench` and `-offline` environments are bench builds with a simulated clock ([testing](docs/testing.md#esp32-bench)). PCB designs and Gerber files are in [fzz-layout/](fzz-layout/README.md).
 
 ## Repository layout
 
@@ -102,7 +106,7 @@ pio run -e esp32doit-devkit-v1 -t uploadfs
 pio device monitor -b 9600
 ```
 
-`uploadfs` replaces the cached configuration with the sample files in `data/`. These are bench fixtures: they turn every switch on and define two test zones. The first sync with the device from step 1 replaces them. Keep pumps and valves disconnected until the output channels are checked ([bench checks](docs/testing.md#esp32-bench)).
+`uploadfs` replaces the cached configuration with the sample files in `data/`. These are bench fixtures: they turn every switch on and define two test zones. The first sync with the device from step 1 replaces them. The firmware uses a 128 KB SPIFFS partition. A board flashed from an older layout has no cached configuration until `uploadfs` or the first sync. Keep pumps and valves disconnected until the output channels are checked ([bench checks](docs/testing.md#esp32-bench)).
 
 ### 4. Pi jobs (optional)
 
@@ -126,7 +130,7 @@ On the web page, add zones and turn on the switches:
 python scripts/test.py
 ```
 
-This runs the Node-RED API and web page tests, the Pi adjustment tests, and a host build of the board output mappings. It needs Python 3 with `requests` and `influxdb-client`, Node.js 22 or later, and a C++17 compiler. No devices or services are needed. [docs/testing.md](docs/testing.md) also covers a local demo of the web page and a bench checklist for the ESP32.
+This runs the Node-RED API and web page tests, the Pi adjustment tests, and host builds of the board output mappings and the wake-cycle logic. It needs Python 3 with `requests` and `influxdb-client`, Node.js 22 or later, and a C++17 compiler. No devices or services are needed. [docs/testing.md](docs/testing.md) also covers a local demo of the web page and a bench checklist for the ESP32.
 
 ## Documentation
 
