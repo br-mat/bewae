@@ -136,6 +136,36 @@
 #define DRIVER_COOLDOWN 50000UL // min cooldown of drivers and hardware (somewhat depending on max_active_time_sec)
 #endif
 
+// duty owed without any pulse for this long cancels the watering cycle ==> MILLISECOND
+#ifndef STALL_TIMEOUT_MS
+#define STALL_TIMEOUT_MS (30UL * 60000UL)
+#endif
+
+// a wake this much earlier than the measurement interval still measures ==> MILLISECOND
+#ifndef MEASURE_TOLERANCE_MS
+#define MEASURE_TOLERANCE_MS 2000UL
+#endif
+
+// shortest sleep between two wakes ==> MILLISECOND
+#ifndef SLEEP_FLOOR_MS
+#define SLEEP_FLOOR_MS 1000UL
+#endif
+
+// sleeps up to this length keep WiFi enabled (skip disableWiFi()) ==> MILLISECOND
+#ifndef SHORT_SLEEP_MS
+#define SHORT_SLEEP_MS 60000UL
+#endif
+
+// longest sleep when no pulse is possible ==> MILLISECOND
+// The offline bench wakes once per simulated hour, so its fast clock still hits every scheduled hour.
+#ifndef LONG_SLEEP_MS
+#ifdef OFFLINE_TEST
+#define LONG_SLEEP_MS SIM_HOUR_MS
+#else
+#define LONG_SLEEP_MS measure_intervall
+#endif
+#endif
+
 // number of possible solenoids (v-pins)
 #ifndef max_groups
 #define max_groups 32

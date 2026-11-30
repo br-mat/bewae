@@ -466,7 +466,8 @@ bool FirmwareServices::writeRuntimeConfig(const DynamicJsonDocument& jsonDoc) {
 
 
 // send data to influxdb, return true when everything is ok
-bool FirmwareServices::pubInfluxData(InfluxDBClient* influx_client, String sensor_name, String field_name, float value) {
+bool FirmwareServices::pubInfluxData(InfluxDBClient* influx_client, String sensor_name, String field_name, float value,
+                                     uint64_t timestamp_ns) {
   LogFire.log("influx: publish sensor=" + sensor_name + " field=" + field_name + " val=" + String(value), 0);
 
   bool cond = FirmwareServices::connectWifi();
@@ -477,6 +478,8 @@ bool FirmwareServices::pubInfluxData(InfluxDBClient* influx_client, String senso
 
   Point point(sensor_name);
   point.addField(field_name, value);
+  // The client has no write precision set, so the server reads this as nanoseconds.
+  if (timestamp_ns != 0) point.setTime((unsigned long long)timestamp_ns);
 
   if (!influx_client->writePoint(point)) {
     LogFire.log("influx: write failed: " + influx_client->getLastErrorMessage(), 3);

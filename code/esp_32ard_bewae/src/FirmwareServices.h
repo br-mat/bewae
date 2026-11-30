@@ -68,7 +68,9 @@ public:
     DynamicJsonDocument readRuntimeConfig();
     bool writeRuntimeConfig(const DynamicJsonDocument& jsonDoc);
     // send data to influxdb, return true when everything is ok
-    bool pubInfluxData(InfluxDBClient* influx_client, String sensor_name, String field_name, float value);
+    // timestamp_ns 0 = no timestamp, the server stamps the point on arrival
+    bool pubInfluxData(InfluxDBClient* influx_client, String sensor_name, String field_name, float value,
+                       uint64_t timestamp_ns = 0);
     // blink onboard led for visual signals
     void blinkOnBoard(String howLong, int times);
     // returns requestet JSON object (key) of specified file
