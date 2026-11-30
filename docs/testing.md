@@ -36,7 +36,7 @@ pio device monitor -b 9600
 
 Use a spare ESP32 for this test. `uploadfs` replaces its SPIFFS contents with the sample files under `data/`. In the serial log, look for a scheduled group to activate and finish, with a cooldown before the next group uses the same outputs.
 
-For Wi-Fi and manual watering, use `esp32doit-devkit-v1-wifibench` on the spare and point its local `connection.h` at a separate test Node-RED instance that the ESP32 can reach over the LAN. Start with a dedicated device name and master off. Set up two active groups on channels `0,1` and `0,2`, each set to 2 seconds and scheduled for every hour, and a third disabled group on `0,3`. Read the serial monitor or enable [optional LogFire](../node-red-flows/Readme.md#optional-logfire) to view logs over the LAN.
+For Wi-Fi and manual watering, use `esp32doit-devkit-v1-wifibench` on the spare and point its local `connection.h` at a separate test Node-RED instance that the ESP32 can reach over the LAN. The build always reports as device `Tester`, so create that device and start with master off. Set up two active groups on channels `0,1` and `0,2`, each set to 2 seconds and scheduled for every hour, and a third disabled group on `0,3`. Read the serial monitor or enable [optional LogFire](../node-red-flows/Readme.md#optional-logfire) to view logs over the LAN.
 
 | Case | Expected result |
 | --- | --- |
