@@ -984,6 +984,25 @@ static void testClockStepsBack() {
   d.sleep();
   CHECK(d.wake() == HourResult::AlreadyDone);
   CHECK(d.delivered("a") == 60 && d.delivered("b") == 60);
+
+  // A reboot after hour 8 ran, then hour 9, then a step back to 8: the hour stored at boot is remembered.
+  Device r;
+  r.now += kMinute;
+  r.zones = {zone("a", 0b01, 60), zone("b", 0b10, 60, false)};
+  r.runCycle();                               // 08:00, zone a
+  r.now += kMinute;
+  r.boot();
+  r.clock.hour = 9;
+  r.zones[0].dueThisHour = false;
+  r.zones[1].dueThisHour = true;
+  r.now += 10 * kMinute;
+  r.runCycle();                               // 09:00, zone b
+  r.clock.hour = 8;                           // the clock steps back
+  r.zones[0].dueThisHour = true;
+  r.zones[1].dueThisHour = false;
+  r.now += 10 * kMinute;
+  CHECK(r.wake() == HourResult::AlreadyDone);
+  CHECK(r.delivered("a") == 60 && r.delivered("b") == 60);
 }
 
 // A reading that falls due during a pulse is taken late, but the grid stays where it was (G1).
@@ -1010,6 +1029,16 @@ static void testMeasurementGrid() {
   in.now_ms = start + 9 * interval + 12345;
   logic.measured(in.now_ms);
   CHECK(logic.sleepPlan(in, in.now_ms).sleep_ms == interval);
+
+  // A reading taken slightly early (inside the tolerance) must not move the anchor into the future,
+  // or the device would sleep 1 s and measure a second time.
+  const uint32_t anchor = in.now_ms;
+  in.now_ms = anchor + interval - 1000;
+  CHECK(logic.measurementDue(in));
+  logic.measured(in.now_ms);
+  CHECK(logic.sleepPlan(in, in.now_ms).sleep_ms == interval);
+  in.now_ms += 500;                           // a short wake later, still before the old grid point
+  CHECK(!logic.measurementDue(in));
 }
 
 int main() {

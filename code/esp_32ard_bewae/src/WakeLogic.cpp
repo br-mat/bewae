@@ -23,6 +23,8 @@ BootReport WakeLogic::onBoot(BootRead read, const Marker& stored) {
     case BootRead::Ok:
       confirmed = stored;
       desiredSched = stored;
+      // The marker moves on with the next evaluated hour; the history keeps this one for a clock step back.
+      if (stored.hasSched) rememberHour(Hour{stored.schedHour, stored.schedDay});
       // The desired marker derives open:false from the empty ledger, so an open marker gets closed.
       return stored.open ? BootReport::Interrupted : BootReport::Normal;
     case BootRead::Missing:
@@ -269,11 +271,10 @@ bool WakeLogic::measurementDue(const WakeInputs& in) const {
 
 void WakeLogic::measured(uint32_t start_ms) {
   // A reading taken late (it fell due during a pulse) advances the anchor by one interval, so the grid
-  // stays put. Only the first reading, or one after a long gap, starts a new grid at the wake.
+  // stays put. An early one (inside the tolerance) restarts it at the wake instead: advancing would put
+  // the anchor in the future and cause a second reading. So does the first reading or a long gap.
   const uint32_t elapsed = start_ms - measureAnchor;
-  const uint32_t earliest = limits.measureIntervalMs > limits.measureToleranceMs
-                                ? limits.measureIntervalMs - limits.measureToleranceMs : 0;
-  if (measuredOnce && elapsed >= earliest && elapsed < 2 * limits.measureIntervalMs) {
+  if (measuredOnce && elapsed >= limits.measureIntervalMs && elapsed < 2 * limits.measureIntervalMs) {
     measureAnchor += limits.measureIntervalMs;
   } else {
     measureAnchor = start_ms;
