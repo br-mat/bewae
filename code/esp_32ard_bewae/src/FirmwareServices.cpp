@@ -297,6 +297,9 @@ void FirmwareServices::setModemSleep() {
 // Disables the WiFi on the device.
 // Returns true if the WiFi was successfully disabled, false if an error occurred.
 bool FirmwareServices::disableWiFi(){
+  // Nothing to do if WiFi was never started (offline bench) or is already off; disconnect() would only log
+  // "STA disconnect failed! ESP_ERR_WIFI_NOT_INIT".
+  if (WiFi.getMode() == WIFI_OFF) return true;
   // Disconnect from the WiFi network.
   WiFi.disconnect(true);
   // Set the WiFi mode to off.
@@ -363,15 +366,18 @@ bool FirmwareServices::writeConfigFile(DynamicJsonDocument jsonDoc, const char p
     LogFire.log("writeConfigFile: invalid path or document", 3);
     return false;
   }
+  // Read the old file only if there is one: running.Json.tmp is new on every write, and reading or
+  // checksumming a missing file only logs misleading warnings.
   DynamicJsonDocument oldFile_buff(CONF_FILE_SIZE);
-  oldFile_buff = readConfigFile(path);
-  if (oldFile_buff.isNull()) {
-    LogFire.log("writeConfigFile: no existing file at " + String(path) + ", creating", 1);
+  if (SPIFFS.exists(path)) {
+    oldFile_buff = readConfigFile(path);
+  } else {
+    LogFire.log("writeConfigFile: creating " + String(path), 0);
   }
   // calculate old hash value
   //String oldhash = calculateJSONHash(oldFile_buff);
   String oldhash = oldFile_buff["checksum"].as<String>();
-  bool valid_hash = verifyChecksum(oldFile_buff);
+  bool valid_hash = !oldFile_buff.isNull() && verifyChecksum(oldFile_buff);
   /*
   Serial.println("++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++");
   Serial.println("OLD FILE:");
