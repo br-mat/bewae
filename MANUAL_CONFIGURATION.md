@@ -170,7 +170,7 @@ Key constants in `src/config.h` that affect system behaviour:
 | `STALL_TIMEOUT_MS` | `1800000` | Water owed with no pulse for this long cancels the cycle (ms, 30 min) |
 | `MEASURE_TOLERANCE_MS` | `2000` | A wake this much before the measurement interval still measures (ms) |
 | `SLEEP_FLOOR_MS` | `1000` | Shortest sleep between two wakes (ms) |
-| `SHORT_SLEEP_MS` | `60000` | Sleeps up to this length keep Wi-Fi on (ms) |
+| `SHORT_SLEEP_MS` | `0` | Sleeps up to this length keep Wi-Fi on (ms). 0 switches Wi-Fi off for every sleep: a connection kept across light sleep did not survive on the bench. |
 | `LONG_SLEEP_MS` | `measure_intervall` | Longest sleep when no pulse is due (ms) |
 | `INVERT_SHIFTOUT` | `true` | Active-low polarity for the two shift-register boards |
 | `PUBDATA` | `true` | Enable InfluxDB publishing |

@@ -245,7 +245,9 @@ bool FirmwareServices::connectWifi(){
   // stayed uninitialised and every later cycle failed too, with no recovery short
   // of a power cycle. Seen live: the device went silent from one wake onward.
   WiFi.persistent(false);          // don't rewrite credentials to flash each time
-  WiFi.disconnect(true);
+  // Never started (first boot, offline bench) or already off: disconnect() would only log
+  // "STA disconnect failed! ESP_ERR_WIFI_NOT_INIT".
+  if (WiFi.getMode() != WIFI_OFF) WiFi.disconnect(true);
   delay(WIFI_MODE_SETTLE_MS);
   WiFi.mode(WIFI_OFF);
   delay(WIFI_MODE_SETTLE_MS);

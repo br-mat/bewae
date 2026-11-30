@@ -152,8 +152,10 @@
 #endif
 
 // sleeps up to this length keep WiFi enabled (skip disableWiFi()) ==> MILLISECOND
+// 0 = WiFi off for every sleep. A connection kept across a manual light sleep did not survive on the
+// bench: every sync after such a sleep failed, so Master off could not stop a running cycle.
 #ifndef SHORT_SLEEP_MS
-#define SHORT_SLEEP_MS 60000UL
+#define SHORT_SLEEP_MS 0UL
 #endif
 
 // longest sleep when no pulse is possible ==> MILLISECOND
