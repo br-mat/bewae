@@ -75,6 +75,30 @@ long sensoringTask();
 bool checkOverrides(bool hour_changed, int current_hour, int current_day);
 bool hasPendingDuty(const struct tm& now);
 
+// Why the ESP32 last restarted. setup() only runs after a real reset (light sleep
+// resumes in loop()), so every boot line in the log is one restart.
+static const char* resetReasonName(esp_reset_reason_t reason) {
+  switch (reason) {
+    case ESP_RST_POWERON:   return "power-on";
+    case ESP_RST_EXT:       return "external";
+    case ESP_RST_SW:        return "software";
+    case ESP_RST_PANIC:     return "panic";
+    case ESP_RST_INT_WDT:   return "interrupt-watchdog";
+    case ESP_RST_TASK_WDT:  return "task-watchdog";
+    case ESP_RST_WDT:       return "watchdog";
+    case ESP_RST_DEEPSLEEP: return "deep-sleep";
+    case ESP_RST_BROWNOUT:  return "brownout";
+    case ESP_RST_SDIO:      return "sdio";
+    default:                return "unknown";
+  }
+}
+
+// A restart nobody asked for: supply dip, crash or watchdog.
+static bool resetWasUnexpected(esp_reset_reason_t reason) {
+  return reason == ESP_RST_BROWNOUT || reason == ESP_RST_PANIC || reason == ESP_RST_INT_WDT ||
+         reason == ESP_RST_TASK_WDT || reason == ESP_RST_WDT;
+}
+
 //######################################################################################################################
 //----------------------------------------------------------------------------------------------------------------------
 //---- SETUP -----------------------------------------------------------------------------------------------------------
@@ -103,7 +127,12 @@ void setup() {
   // Keep serial logs available from boot, including in builds with HTTP logging.
   LogFire.mirrorSerial(true);
   LogFire.localOnly(true);
-  LogFire.log("setup start", 1);
+  // Logged here for serial and again in the boot line below, which is the first
+  // line that reaches the HTTP log once Wi-Fi is up.
+  const esp_reset_reason_t resetReason = esp_reset_reason();
+  const uint8_t bootLevel = resetWasUnexpected(resetReason) ? 2 : 1;
+  const String bootInfo = String(" reset=") + resetReasonName(resetReason);
+  LogFire.log("setup start" + bootInfo, bootLevel);
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // initialize SPIFFS
@@ -135,7 +164,7 @@ void setup() {
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 #ifdef OFFLINE_TEST
   // OFFLINE_TEST: skip NTP/WiFi time sync.
-  LogFire.log("bewae boot (offline)", 1);
+  LogFire.log("bewae boot (offline)" + bootInfo, bootLevel);
   delay(30);
 #else
   services.wakeModemSleep();
@@ -154,7 +183,7 @@ void setup() {
     LogFire.log("NTP sync failed", 2);
   }
   delay(100);
-  LogFire.log("bewae boot", 1);
+  LogFire.log("bewae boot" + bootInfo, bootLevel);
 #endif
 
 ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
